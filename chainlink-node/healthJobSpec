@@ -3,6 +3,12 @@ schemaVersion = 1
 name = "{JOB_NAME} health"
 schedule = "CRON_TZ=UTC */10 * * * * *"
 maxTaskDuration = "30s"
+# submit_tx's gasLimit is a cap, not a cost. An ordinary answer costs about 124k gas, but the answer
+# that puts the arbiter into its class lists (the first answered call after a registration with head 0,
+# or the return of an evicted arbiter) joins one list per class: about 226k for one class, 319k for
+# two, 600k for five, 645k for five when returning (measured 2026-11-28; the keeper's
+# test/keeper.lists.test.js holds it under two thirds of this limit). At 300000 an arbiter in two or
+# more classes failed that answer every time and was never listed.
 observationSource = """
     state_data   [type="ethabiencode" abi="healthState(bytes32 key)" data="{\\"key\\": \\"{ARBITER_KEY}\\"}"]
     state_call   [type="ethcall" contract="{KEEPER_ADDRESS}" data="$(state_data)" evmChainID="<CHAIN_ID>" block="latest" gas="200000"]
@@ -25,7 +31,7 @@ observationSource = """
     submit_tx    [type="ethtx"
                   to="{KEEPER_ADDRESS}"
                   data="$(encode_tx)"
-                  gasLimit="300000"
+                  gasLimit="1500000"
                   minConfirmations="1"
                   evmChainID="<CHAIN_ID>"]
 
