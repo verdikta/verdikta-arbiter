@@ -27,6 +27,7 @@
  * rejects is one `parse()` would have thrown on.
  */
 
+const { markFetchFailure } = require('./decline');
 const fs = require('fs');
 const path = require('path');
 const unzipper = require('unzipper');
@@ -301,7 +302,8 @@ async function fetchAndTriageArchives(cidArray, tempDir, { archiveService, valid
         provenOversize.set(cidArray[i], proven);
         continue;
       }
-      throw reason;
+      // which input could not be fetched: a commit run declines on it (utils/decline.js)
+      throw markFetchFailure(reason, i);
     }
     archiveData[cidArray[i]] = outcomes[i].value;
   }

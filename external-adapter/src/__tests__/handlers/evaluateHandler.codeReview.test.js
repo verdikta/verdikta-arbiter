@@ -336,10 +336,13 @@ describe('code review: request layout and operator switch', () => {
     expectRequesterError(await evaluateHandler(request(s.cid(1))), /CODE_REVIEW_PRIOR_FINDING/);
   });
 
-  it('a prior finding that cannot be fetched is transient: errored, no commit', async () => {
+  it('a prior finding that cannot be fetched: no commit; the run declines blaming nobody (it is neither the listing nor the claim)', async () => {
     const s = scenario({ priors: 1 });
     delete archives[s.cids.priors[0]];
-    expectRequesterError(await evaluateHandler(request(s.cid(1))), /Unable to fetch archive/);
+    const res = await evaluateHandler(request(s.cid(1)));
+    expect(res.status).toBe('success');
+    expect(res.data.aggregatedScore).toEqual([0, 1]);   // blame 0, mode unreachable (utils/decline.js)
+    expect(res.data.justificationCid).toBe('');
   });
 });
 

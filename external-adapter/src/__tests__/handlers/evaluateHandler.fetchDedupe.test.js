@@ -107,16 +107,16 @@ describe('evaluateHandler — shared IPFS fetches across a dispatcher fan-out (#
     fetchLatencyMs = 200; // a real gateway failure takes seconds, so concurrent jobs share it
     const results = await Promise.all(['job-1', 'job-2'].map((id) => evaluateHandler(request(`1:${PRIMARY},${MISSING}`, id))));
     for (const r of results) {
-      expect(r.statusCode).toBe(500);
-      expect(r.status).toBe('errored');
-      expect(r.error).toBe('Unable to fetch archive from IPFS.');
-      expect(r.data.aggregatedScore).toEqual([0]); // no commitment
+      // a commit run declines on an input it cannot fetch: [blame the submission, unreachable]
+      expect(r.status).toBe('success');
+      expect(r.data.aggregatedScore).toEqual([2, 1]); // no commitment
+      expect(r.data.justificationCid).toBe('');
     }
     expect(fetchesOf(MISSING)).toBe(1); // the failure itself was shared
     expect(fetchesOf(PRIMARY)).toBe(1);
 
     const retry = await evaluateHandler(request(`1:${PRIMARY},${MISSING}`, 'job-3'));
-    expect(retry.statusCode).toBe(500);
+    expect(retry.data.aggregatedScore).toEqual([2, 1]);
     expect(fetchesOf(MISSING)).toBe(2); // fetched again, nothing was cached
     expect(fetchesOf(PRIMARY)).toBe(1); // the good archive was
   });

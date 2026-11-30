@@ -9,6 +9,7 @@ const { buildIpfsGatewayConfig } = require('../utils/ipfsGatewayConfig');
 const aiClient = require('../services/aiClient');
 const crypto = require('crypto');
 const commitStore = require('../services/commitStore');
+const { markFetchFailure, declineFor } = require('../utils/decline');
 const ethers = require('ethers');
 const { collectVersionInfo } = require('../utils/versionInfo');
 const {
@@ -198,7 +199,8 @@ const evaluate = async (request) => {
       logger.info('Single-CID flow start');
       
       const t1 = Date.now();
-      const archiveData = await archiveService.getArchive(cidArray[0]);
+      const archiveData = await archiveService.getArchive(cidArray[0])
+        .catch((fetchError) => { throw markFetchFailure(fetchError, 0); });
       logger.info(`${runTag} IPFS getArchive took ${Date.now() - t1}ms`);
       
       const t2 = Date.now();
@@ -517,6 +519,21 @@ const evaluate = async (request) => {
           error: providerMessage,
           justificationCid
         }
+      };
+    }
+
+    // A commit run whose input could not be fetched answers with a decline, not with silence:
+    // [blame, mode] in place of the commitment (utils/decline.js). Half of a round's seats
+    // declining alike ends the round and tells the requester why.
+    const decline = modeString === '1' ? declineFor(error) : null;
+    if (decline) {
+      if (tempDir) await archiveService.cleanup(tempDir).catch(() => {});
+      logger.warn(`${runTag} RETURN decline blame=${decline[0]} mode=${decline[1]}`);
+      return {
+        jobRunID: id,
+        status: 'success',
+        statusCode: 200,
+        data: { aggregatedScore: decline, justificationCid: '' }
       };
     }
 

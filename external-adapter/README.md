@@ -85,6 +85,10 @@ AI_TIMEOUT=300000              # Request timeout when calling the AI Node (ms)
 # and the attachments, and this node is paid at most its fee. A request over a limit is
 # refused before any model call (errored, no commit). Defaults are the class map's
 # ceilings (panel 5 x NO_COUNTS 2 x ITERATIONS 3 = 30 calls; 40 MiB of evidence).
+# A commit run whose input cannot be fetched answers with a decline, [blame, mode], which the
+# aggregator counts (src/utils/decline.js; blame 1 the question, 2 the submitted work, 0 other
+# material; mode 1 unreachable, 2 too large to download). EA_DECLINE=0 answers nothing, as before.
+# EA_DECLINE=1
 # EA_MAX_MODEL_CALLS=30
 # EA_MAX_ITERATIONS=3
 # EA_MAX_ATTACHMENTS=20

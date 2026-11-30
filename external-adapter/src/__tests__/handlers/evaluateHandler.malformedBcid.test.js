@@ -185,7 +185,7 @@ describe('evaluateHandler — malformed bCID (submitted-work) archives', () => {
     it.each([
       ['mode 0', ''],
       ['mode 1', '1:']
-    ])('%s: IPFS fetch failure on the bCID → errored 500, no AI call, no upload, no commit', async (_label, prefix) => {
+    ])('%s: IPFS fetch failure on the bCID → never a verdict: no AI call, no upload, no commitment (a commit run declines)', async (_label, prefix) => {
       const { archiveService } = mockState.client;
       archiveService.getArchive.mockImplementation(async (c) => {
         if (c === NOT_JSON) {
@@ -197,11 +197,18 @@ describe('evaluateHandler — malformed bCID (submitted-work) archives', () => {
       });
 
       const res = await evaluateHandler(request(`${prefix}${PRIMARY},${NOT_JSON}`));
-      expect(res.statusCode).toBe(500);
-      expect(res.status).toBe('errored');
-      expect(res.error).toBe('Unable to fetch archive from IPFS.');
-      expect(res.data.aggregatedScore).toEqual([0]);
-      expect(res.data.justificationCid).toBeUndefined();
+      if (prefix === '1:') {
+        // a decline (utils/decline.js): two values and an empty CID, which no commitment has
+        expect(res.status).toBe('success');
+        expect(res.data.aggregatedScore).toEqual([2, 1]);
+        expect(res.data.justificationCid).toBe('');
+      } else {
+        expect(res.statusCode).toBe(500);
+        expect(res.status).toBe('errored');
+        expect(res.error).toBe('Unable to fetch archive from IPFS.');
+        expect(res.data.aggregatedScore).toEqual([0]);
+        expect(res.data.justificationCid).toBeUndefined();
+      }
       expect(aiClient.evaluate).not.toHaveBeenCalled();
       expect(uploaded).toHaveLength(0);
     });
@@ -241,6 +248,45 @@ describe('evaluateHandler — malformed bCID (submitted-work) archives', () => {
       expect(res.statusCode).toBe(500);
       expect(res.error).toMatch(/Expected 2 bCIDs/);
       expect(aiClient.evaluate).not.toHaveBeenCalled();
+    });
+
+    // Declines (utils/decline.js): an input that cannot be fetched is answered, not met with silence.
+    describe('declines: an input that cannot be fetched', () => {
+      const MISSING = cid('NeverPinned');
+      afterEach(() => { delete process.env.EA_DECLINE; });
+
+      it('the submitted work unreachable → [2, 1] (blame the submission, mode unreachable), no commitment, no AI call', async () => {
+        const res = await evaluateHandler(request(`1:${PRIMARY},${MISSING}`));
+        expect(res.statusCode).toBe(200);
+        expect(res.status).toBe('success');
+        expect(res.data.aggregatedScore).toEqual([2, 1]);   // two values, empty CID: a decline on-chain
+        expect(res.data.justificationCid).toBe('');
+        expect(aiClient.evaluate).not.toHaveBeenCalled();
+        expect(uploaded).toHaveLength(0);
+      });
+
+      it('the question unreachable → [1, 1]; when both are, the first in CID order wins', async () => {
+        expect((await evaluateHandler(request(`1:${MISSING},${CONFORMING}`))).data.aggregatedScore).toEqual([1, 1]);
+        expect((await evaluateHandler(request(`1:${MISSING},${cid('AlsoMissing')}`))).data.aggregatedScore).toEqual([1, 1]);
+        expect((await evaluateHandler(request(`1:${MISSING}`))).data.aggregatedScore).toEqual([1, 1]);   // single-CID flow
+      });
+
+      it('over the download cap (not proven from the root block) → mode 2', async () => {
+        mockState.client.archiveService.getArchive.mockImplementation(async (c) => {
+          if (c === MISSING) throw Object.assign(new Error('download passed the cap'), { code: 'IPFS_TOO_LARGE' });
+          return fixture(ARCHIVES[c]);
+        });
+        expect((await evaluateHandler(request(`1:${PRIMARY},${MISSING}`))).data.aggregatedScore).toEqual([2, 2]);
+      });
+
+      it('only a commit run declines: mode 0 stays errored, and EA_DECLINE=0 turns declines off', async () => {
+        const plain = await evaluateHandler(request(`${PRIMARY},${MISSING}`));
+        expect(plain.status).toBe('errored');
+        process.env.EA_DECLINE = '0';
+        const off = await evaluateHandler(request(`1:${PRIMARY},${MISSING}`));
+        expect(off.status).toBe('errored');
+        expect(off.data.aggregatedScore).toEqual([0]);
+      });
     });
 
     it('an AI provider error in mode 1 is errored (not a [0] "commitment")', async () => {
