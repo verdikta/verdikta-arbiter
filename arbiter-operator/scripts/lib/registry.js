@@ -243,4 +243,52 @@ function when(t) {
   return new Date(Number(t) * 1000).toISOString();
 }
 
-module.exports = { toBytes32, jobIdText, keyState, listOperatorKeys, runExits, withRetry, when, F_REGISTERED, F_BANNED, F_EXITING };
+/* ── The v1 keeper's registry (main's registry.js), for lib/migration.js only ──────────────
+ * migrate-operator.sh came from main, where the keeper is v1: a registry array of
+ * (oracle, jobId) and getOracleInfo. The v2 keeper has neither (keys, getArbiter, exits in
+ * two steps), and scripts/operator-migration.js stops at its plan on one. These two are kept
+ * as main has them so that the migration's rules stay tested (installer/tests/
+ * operator-migration.test.cjs) until it is ported to v2. Nothing else here uses them. */
+/* registerOracle() sets stake and isActive; setOracleActive(false) pauses an
+ * oracle with its stake in place, and a slash can take the stake to zero on an
+ * oracle that is still listed. deregisterOracle() accepts any of the three, so
+ * that is what "registered" means here. `isActive` alone skipped a paused
+ * oracle and left its stake. */
+function isRegistered(info) {
+  if (!info) return false;
+  const stake = info.stakeAmount === undefined ? info[6] : info.stakeAmount;
+  const active = info.isActive === undefined ? info[0] : info.isActive;
+  const blocked = info.blocked === undefined ? info[8] : info.blocked;
+  return Boolean(active) || Boolean(blocked) || (stake !== undefined && BigInt(stake) > 0n);
+}
+
+/* Every job id the keeper lists for `oracle` (bytes32, lower case), in
+ * registry order. The registry is an array that deregisterOracle() edits with
+ * swap-and-pop, so it can change under the walk: the length is read again
+ * afterwards and the walk repeated until two reads agree. A read that keeps
+ * failing is an error — the caller must not take "could not read" for "none". */
+async function listRegisteredJobs(keeper, oracle, { passes = 4, tries, delayMs, sleep } = {}) {
+  const want = String(oracle).toLowerCase();
+  const retry = { tries, delayMs, sleep };
+  let lastError;
+  for (let pass = 1; pass <= passes; pass++) {
+    try {
+      const count = Number(await withRetry(() => keeper.getRegisteredOraclesCount(), retry));
+      const found = [];
+      for (let i = 0; i < count; i++) {
+        const entry = await withRetry(() => keeper.registeredOracles(i), retry);
+        const entryOracle = entry.oracle === undefined ? entry[0] : entry.oracle;
+        const entryJob = entry.jobId === undefined ? entry[1] : entry.jobId;
+        if (String(entryOracle).toLowerCase() === want) found.push(String(entryJob).toLowerCase());
+      }
+      const after = Number(await withRetry(() => keeper.getRegisteredOraclesCount(), retry));
+      if (after === count) return [...new Set(found)];
+      lastError = new Error(`the registry changed during the read (${count} → ${after} entries)`);
+    } catch (e) {
+      lastError = e;
+    }
+  }
+  throw new Error(`could not read the keeper's registry: ${(lastError && lastError.message) || lastError}`);
+}
+
+module.exports = { toBytes32, jobIdText, keyState, listOperatorKeys, runExits, withRetry, when, isRegistered, listRegisteredJobs, F_REGISTERED, F_BANNED, F_EXITING };
