@@ -52,8 +52,17 @@ const RETAIN_MS = 24 * 60 * 60 * 1000;   // keep the previous chain this long af
 const STALE_GRACE_MS = 25_000;           // skip a stale-looking head this long (job: every 10 s; deadline 60 s)
 const STALE_SAME_CHAIN = 2;              // a stale head this close is answered after the grace period
 
-/** bytes32 from the job: 0x-hex, or a decimal string (how a uint256 would come through) */
+/**
+ * bytes32 from the job: 0x-hex, a decimal string (how a uint256 would come through), or an array of
+ * 32 byte values. The array is what the Chainlink node really sends: `ethabidecode` gives a bytes32
+ * as a Go [32]byte, and the bridge task's JSON encoding writes a byte array (not a slice) as
+ * [12,34,...]. Refusing it meant no health call was ever answered.
+ */
 function parseBytes32(v) {
+  if (Array.isArray(v)) {
+    if (v.length !== 32 || !v.every((b) => Number.isInteger(b) && b >= 0 && b <= 255)) return null;
+    return '0x' + v.map((b) => b.toString(16).padStart(2, '0')).join('');
+  }
   const s = String(v ?? '').trim();
   if (HEX32.test(s)) return s.toLowerCase();
   if (/^[0-9]{1,78}$/.test(s)) {

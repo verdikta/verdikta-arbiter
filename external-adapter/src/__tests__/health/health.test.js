@@ -315,6 +315,20 @@ describe('healthHandler', () => {
     expect(parseBytes32((1n << 256n).toString())).toBeNull();
     expect(parseBytes32('ff')).toBeNull();
   });
+
+  it('takes the head as an array of 32 bytes (how the Chainlink bridge task encodes a bytes32)', async () => {
+    const bytes = Array.from({ length: 32 }, (_, i) => (i * 7 + 3) & 0xff);
+    const hex = '0x' + bytes.map((b) => b.toString(16).padStart(2, '0')).join('');
+    expect(parseBytes32(bytes)).toBe(hex);
+    expect(parseBytes32(new Array(32).fill(0))).toBe('0x' + '0'.repeat(64));
+    expect(parseBytes32(bytes.slice(1))).toBeNull();            // 31 bytes
+    expect(parseBytes32([...bytes, 0])).toBeNull();             // 33 bytes
+    expect(parseBytes32([...bytes.slice(1), 256])).toBeNull();  // not a byte
+    expect(parseBytes32([...bytes.slice(1), -1])).toBeNull();
+    expect(parseBytes32([...bytes.slice(1), 1.5])).toBeNull();
+    expect(parseBytes32([...bytes.slice(1), '7'])).toBeNull();
+    expect(parseBytes32([])).toBeNull();
+  });
 });
 
 describe('the /evaluate route', () => {
