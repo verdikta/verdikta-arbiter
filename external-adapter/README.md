@@ -79,6 +79,9 @@ AI_TIMEOUT=300000              # Request timeout when calling the AI Node (ms)
 # for the next selected job. Defaults suit most nodes; TTL 0 keeps only the
 # in-flight sharing. Counters are on GET /version (ipfsFetchCache).
 # IPFS_FETCH_CACHE_TTL_MS=120000
+# How long a failed IPFS fetch keeps trying (with backoff) before the run fails or declines the
+# round as unreachable. 0 = one attempt. Rate limits and gateway errors (429, 5xx) never decline.
+# EA_FETCH_PERSIST_MS=60000
 # IPFS_FETCH_CACHE_MAX_ENTRIES=32
 # IPFS_FETCH_CACHE_MAX_BYTES=67108864
 # Work limits (src/utils/workBudget.js): the requester writes the jury, the iterations

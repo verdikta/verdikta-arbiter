@@ -27,9 +27,11 @@ const BLAME = Object.freeze({
 });
 
 const MODE = Object.freeze({
-  UNREACHABLE: 1, // the archive could not be fetched from IPFS within this adapter's retries
+  UNREACHABLE: 1, // the archive was not found on IPFS, after the adapter kept trying (60 s by default)
   TOO_LARGE: 2    // the download passed the IPFS byte cap (not proven from the root block)
 });
+
+const { isGatewayTrouble } = require('../services/persistentFetch');
 
 const FETCH_FAILED = Symbol.for('verdikta.evidenceFetchFailedIndex');
 
@@ -61,7 +63,13 @@ function declineFor(error, env = process.env) {
   // CID 0 is the question and CID 1 the submitted work. Later CIDs are other material (a
   // stake-attestation claim's prior findings): nobody in the round is to blame for those.
   const blame = index === 0 ? BLAME.QUESTION : index === 1 ? BLAME.SUBMISSION : BLAME.NONE;
-  return [blame, isTooLarge(error) ? MODE.TOO_LARGE : MODE.UNREACHABLE];
+  if (isTooLarge(error)) return [blame, MODE.TOO_LARGE];
+  // Gateways that are rate-limiting or failing (429, 5xx) say nothing about the content: it may be
+  // there. That is this arbiter's side of the wire, a provider outage, so the run stays errored
+  // (the rule above) and nobody is blamed. "Unreachable" is for content the gateways looked for
+  // and did not find, after the adapter kept trying (services/persistentFetch.js).
+  if (isGatewayTrouble(error)) return null;
+  return [blame, MODE.UNREACHABLE];
 }
 
 module.exports = { BLAME, MODE, markFetchFailure, declineFor };

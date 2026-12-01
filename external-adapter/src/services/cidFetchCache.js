@@ -23,6 +23,7 @@
  * archive is never kept either.
  */
 
+const { persistentFetch, persistMsFromEnv } = require('./persistentFetch');
 const { AsyncLocalStorage } = require('async_hooks');
 
 // Carries the job's run tag into fetches made by library code, which has no
@@ -60,7 +61,8 @@ function cidFetchCacheOptionsFromEnv(env = process.env) {
   return {
     ttlMs: nonNegativeInt(env.IPFS_FETCH_CACHE_TTL_MS, DEFAULTS.ttlMs),
     maxEntries: nonNegativeInt(env.IPFS_FETCH_CACHE_MAX_ENTRIES, DEFAULTS.maxEntries),
-    maxBytes: nonNegativeInt(env.IPFS_FETCH_CACHE_MAX_BYTES, DEFAULTS.maxBytes)
+    maxBytes: nonNegativeInt(env.IPFS_FETCH_CACHE_MAX_BYTES, DEFAULTS.maxBytes),
+    persistMs: persistMsFromEnv(env)
   };
 }
 
@@ -214,7 +216,8 @@ function installCidFetchCache(ipfsClient, options = {}) {
   if (installed.has(ipfsClient)) return installed.get(ipfsClient);
   const cache = new CidFetchCache(options);
   if (ipfsClient && typeof ipfsClient.fetchFromIPFS === 'function') {
-    const raw = ipfsClient.fetchFromIPFS.bind(ipfsClient);
+    // each fetch keeps trying for a while before it fails (services/persistentFetch.js)
+    const raw = persistentFetch(ipfsClient.fetchFromIPFS.bind(ipfsClient), { persistMs: options.persistMs, logger: options.logger });
     ipfsClient.fetchFromIPFS = (cid) => cache.fetch(cid, raw);
     installed.set(ipfsClient, cache);
   }

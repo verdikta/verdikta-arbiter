@@ -18,3 +18,7 @@ if (!process.env.COMMIT_STORE_DIR) {
   const os = require('os'); const fs = require('fs'); const path = require('path');
   process.env.COMMIT_STORE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'ea-commit-store-test-'));
 }
+
+// Tests of failed fetches expect the failure at once; production keeps trying for 60 s
+// (services/persistentFetch.js, tested on its own with an injected clock).
+process.env.EA_FETCH_PERSIST_MS = process.env.EA_FETCH_PERSIST_MS || '0';

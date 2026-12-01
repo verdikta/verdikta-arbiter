@@ -169,11 +169,12 @@ describe('CidFetchCache', () => {
   });
 
   it('reads limits from the environment, falling back to defaults for unset or invalid values', () => {
-    expect(cidFetchCacheOptionsFromEnv({})).toEqual(DEFAULTS);
-    expect(cidFetchCacheOptionsFromEnv({ IPFS_FETCH_CACHE_TTL_MS: '0', IPFS_FETCH_CACHE_MAX_ENTRIES: '4', IPFS_FETCH_CACHE_MAX_BYTES: '1024' }))
-      .toEqual({ ttlMs: 0, maxEntries: 4, maxBytes: 1024 });
+    // persistMs: how long a failed fetch keeps trying (services/persistentFetch.js; 60 s by default)
+    expect(cidFetchCacheOptionsFromEnv({})).toEqual({ ...DEFAULTS, persistMs: 60000 });
+    expect(cidFetchCacheOptionsFromEnv({ IPFS_FETCH_CACHE_TTL_MS: '0', IPFS_FETCH_CACHE_MAX_ENTRIES: '4', IPFS_FETCH_CACHE_MAX_BYTES: '1024', EA_FETCH_PERSIST_MS: '5000' }))
+      .toEqual({ ttlMs: 0, maxEntries: 4, maxBytes: 1024, persistMs: 5000 });
     expect(cidFetchCacheOptionsFromEnv({ IPFS_FETCH_CACHE_TTL_MS: '-1', IPFS_FETCH_CACHE_MAX_ENTRIES: 'many', IPFS_FETCH_CACHE_MAX_BYTES: '1.5' }))
-      .toEqual(DEFAULTS);
+      .toEqual({ ...DEFAULTS, persistMs: 60000 });
   });
 
   it('installCidFetchCache wraps the client once and tolerates a client without fetchFromIPFS', async () => {
