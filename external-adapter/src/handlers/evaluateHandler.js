@@ -10,6 +10,7 @@ const aiClient = require('../services/aiClient');
 const crypto = require('crypto');
 const commitStore = require('../services/commitStore');
 const { markFetchFailure, declineFor } = require('../utils/decline');
+const { singleBlockCidV0 } = require('../utils/localCid');
 const ethers = require('ethers');
 const { collectVersionInfo } = require('../utils/versionInfo');
 const {
@@ -634,22 +635,47 @@ async function handleMode2Reveal(value, scope, runTag) {
   }
   const [hashHex, commit] = matches[0];
   const response = entry => ({ result: entry.result, justificationCid: `${entry.justificationCid}:${entry.salt}` });
-  if (commit.justificationCid) return response(commit);
+  if (commit.justificationCid) {
+    // revealed before with a locally computed CID whose upload never finished (a restart, a long
+    // outage): take the upload up again, without making this answer wait for it
+    if (commit.uploadPending && !justificationUploads.has(hashHex)) startJustificationUpload(hashHex, commit, runTag);
+    return response(commit);
+  }
   if (revealOperations.has(hashHex)) return revealOperations.get(hashHex);
 
   const operation = (async () => {
-    const tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'verdikta-extract-'));
-    try {
-      const justificationCid = await createAndUploadJustification(commit.result, tempDir);
-      const revealed = { ...commit, justificationCid };
-      // Keep the exact artifact/salt for lost responses, transaction retries,
-      // and concurrent reveals. Expiry, not serving a response, retires state.
-      await commitStore.save(hashHex, revealed);
-      logger.info(`${runTag} REVEAL prepared hash=${hashHex}`);
-      return response(revealed);
-    } finally {
-      await archiveService.cleanup(tempDir).catch(() => logger.error('Reveal temporary-directory cleanup failed'));
+    // The document's bytes are fixed once (its timestamp is in them) and kept with the commit, so
+    // every upload attempt, now or after a restart, pins the same bytes under the same CID.
+    let entry = commit;
+    if (typeof entry.justificationJson !== 'string') {
+      entry = { ...commit, justificationJson: buildJustificationJson(commit.result) };
+      await commitStore.save(hashHex, entry);
     }
+    const upload = startJustificationUpload(hashHex, entry, runTag);
+    const localCid = singleBlockCidV0(Buffer.from(entry.justificationJson, 'utf8'));
+    // The reveal window is short (120 s by default, of which the node needs up to about 30 s to see
+    // the request) and a missed reveal is the heaviest penalty there is, while the pinning service
+    // is one shared dependency that can be slow for minutes. So the upload gets a limited time; past
+    // it the reveal goes out with the CID computed from the bytes, and the upload carries on.
+    const waited = await Promise.race([
+      upload.then((cid) => ({ cid }), (error) => ({ error })),
+      new Promise((resolve) => { const t = setTimeout(() => resolve({ timeout: true }), revealUploadWaitMs()); if (t.unref) t.unref(); })
+    ]);
+    if (waited.cid) return response(await commitStore.get(hashHex) || { ...entry, justificationCid: waited.cid });
+    if (localCid && localCidCalibration.trusted) {
+      const revealed = { ...entry, justificationCid: localCid, uploadPending: true };
+      const current = await commitStore.get(hashHex);
+      if (current && current.justificationCid) return response(current);   // the upload landed meanwhile
+      await commitStore.save(hashHex, revealed);
+      logger.warn(`${runTag} REVEAL with the locally computed CID ${localCid}: the justification upload ${waited.error ? `failed (${String(waited.error.message).slice(0, 120)})` : 'is still running'}; it continues in the background`);
+      // an upload that had already failed has ended: start it again, now that the reveal depends on it
+      if (waited.error) setImmediate(() => { startJustificationUpload(hashHex, revealed, runTag).catch(() => {}); });
+      return response(revealed);
+    }
+    // No CID to give yet (a document of more than one block, or this process has not yet seen its
+    // own computation agree with the pinning service): wait for the upload, as before.
+    const justificationCid = await upload;
+    return response(await commitStore.get(hashHex) || { ...entry, justificationCid });
   })();
   revealOperations.set(hashHex, operation);
   try {
@@ -659,15 +685,82 @@ async function handleMode2Reveal(value, scope, runTag) {
   }
 }
 
+// ---------------------------------------------------------------- the justification upload
+// One upload per commitment, shared by every reveal request for it and outliving the request that
+// started it. It ends by saving the CID with the commit; while it fails it tries again, spaced out,
+// for as long as a round can matter (the commit itself is kept for three days).
+const justificationUploads = new Map();                 // hashHex -> Promise<cid>
+const localCidCalibration = { trusted: false, checked: 0, mismatches: 0 };
+const BACKGROUND_UPLOAD_TRIES = 30;
+const BACKGROUND_UPLOAD_GAP_MS = 60_000;
+
+function backgroundUploadGapMs(env = process.env) {
+  const n = Number(env.EA_BACKGROUND_UPLOAD_GAP_MS);
+  return Number.isInteger(n) && n >= 0 ? n : BACKGROUND_UPLOAD_GAP_MS;
+}
+
+function revealUploadWaitMs(env = process.env) {
+  const n = Number(env.EA_REVEAL_UPLOAD_WAIT_MS);
+  return Number.isInteger(n) && n >= 0 ? n : 30_000;
+}
+
+function startJustificationUpload(hashHex, entry, runTag) {
+  if (justificationUploads.has(hashHex)) return justificationUploads.get(hashHex);
+  const json = entry.justificationJson;
+  const localCid = singleBlockCidV0(Buffer.from(json, 'utf8'));
+  const run = (async () => {
+    for (let attempt = 1; ; attempt++) {
+      const tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'verdikta-extract-'));
+      try {
+        const cid = await uploadJustificationJson(json, tempDir);
+        // Calibration: the locally computed CID is used for a reveal only once this process has
+        // seen it equal what the pinning service returned, and never again after a difference.
+        if (localCid) {
+          localCidCalibration.checked++;
+          if (cid === localCid) { if (localCidCalibration.mismatches === 0) localCidCalibration.trusted = true; }
+          else { localCidCalibration.mismatches++; localCidCalibration.trusted = false; }
+        }
+        const current = await commitStore.get(hashHex);
+        if (current && current.uploadPending) {
+          // already revealed with the local CID: that one is on chain and stays the record
+          if (cid !== current.justificationCid) logger.error(`${runTag} the pinning service stored the justification as ${cid}, but the reveal gave ${current.justificationCid}: that CID may not resolve`);
+          const { uploadPending, ...done } = current;
+          await commitStore.save(hashHex, done);
+        } else if (current && !current.justificationCid) {
+          await commitStore.save(hashHex, { ...current, justificationCid: cid });
+          logger.info(`${runTag} REVEAL prepared hash=${hashHex}`);
+        }
+        return cid;
+      } catch (error) {
+        if (attempt >= BACKGROUND_UPLOAD_TRIES) {
+          logger.error(`${runTag} justification upload for ${hashHex} failed ${attempt} times; giving up: ${String(error && error.message).slice(0, 160)}`);
+          throw error;
+        }
+        const current = await commitStore.get(hashHex).catch(() => null);
+        // Nobody has been answered with a CID yet: fail as before (uploadToIPFS has made its own
+        // attempts), and the next reveal request starts the upload again. Keep going, spaced out,
+        // only for a reveal already sent with the locally computed CID.
+        if (!(current && current.uploadPending)) throw error;
+        logger.warn(`${runTag} justification upload for ${hashHex} failed (try ${attempt}): ${String(error && error.message).slice(0, 160)}; trying again`);
+        await new Promise((resolve) => { const t = setTimeout(resolve, backgroundUploadGapMs()); if (t.unref) t.unref(); });
+      } finally {
+        await archiveService.cleanup(tempDir).catch(() => logger.error('Reveal temporary-directory cleanup failed'));
+      }
+    }
+  })();
+  justificationUploads.set(hashHex, run);
+  run.catch(() => {}).finally(() => justificationUploads.delete(hashHex));
+  return run;
+}
+
 /**
  * Creates and uploads a justification file to IPFS
  * @param {Object} result - The AI evaluation result
  * @param {string} tempDir - Temporary directory path
  * @returns {string} The CID of the uploaded justification
  */
-async function createAndUploadJustification(result, tempDir) {
-  logger.info('Creating justification archive...');
-  
+/** The justification document of a result, as the bytes that are pinned. */
+function buildJustificationJson(result) {
   // Build justification content with backward compatibility
   const justificationContent = {
     scores: result.scores || [{outcome: 'default', score: 0}],
@@ -678,49 +771,41 @@ async function createAndUploadJustification(result, tempDir) {
     // software that produced it (consumers ignore unknown fields).
     arbiter: collectVersionInfo()
   };
-  
+
   // Include enhanced error reporting fields if present (backward compatible)
   if (result.metadata) {
     justificationContent.metadata = result.metadata;
   }
-  
+
   if (result.model_results && result.model_results.length > 0) {
     justificationContent.model_results = result.model_results;
   }
-  
+
   if (result.warnings && result.warnings.length > 0) {
     justificationContent.warnings = result.warnings;
   }
-  
+
   // Include error field if present (for catastrophic failures)
   if (result.error) {
     justificationContent.error = result.error;
   }
+  return JSON.stringify(justificationContent, null, 2);
+}
 
-  // Create temporary file for justification
+/** Pin a justification document (its exact bytes) and return the CID the service gives it. */
+async function uploadJustificationJson(json, tempDir) {
   const justificationPath = path.join(tempDir, 'justification.json');
-  await fs.promises.writeFile(
-    justificationPath, 
-    JSON.stringify(justificationContent, null, 2)
-  );
-
-  // Upload justification to IPFS
+  await fs.promises.writeFile(justificationPath, json);
   logger.info('Uploading justification to IPFS...');
   const ipfsUploadStart = Date.now();
   const justificationCid = await ipfsClient.uploadToIPFS(justificationPath);
-  logger.info(`IPFS justification upload took ${Date.now() - ipfsUploadStart}ms`);
-  
-  // Log summary of what was uploaded
-  const uploadSummary = {
-    cid: justificationCid,
-    hasMetadata: !!result.metadata,
-    hasModelResults: !!(result.model_results && result.model_results.length > 0),
-    hasWarnings: !!(result.warnings && result.warnings.length > 0),
-    hasError: !!result.error
-  };
-  logger.info(`Justification uploaded:`, uploadSummary);
-  
+  logger.info(`IPFS justification upload took ${Date.now() - ipfsUploadStart}ms (cid ${justificationCid})`);
   return justificationCid;
+}
+
+async function createAndUploadJustification(result, tempDir) {
+  logger.info('Creating justification archive...');
+  return uploadJustificationJson(buildJustificationJson(result), tempDir);
 }
 
 /**
@@ -788,3 +873,6 @@ function createSuccessResponse(id, result, justificationCid) {
 
 module.exports = evaluateHandler;
 module.exports.commitmentHash = commitmentHash;
+// for tests: whether a locally computed justification CID is trusted yet, and the uploads in flight
+module.exports._localCidCalibration = localCidCalibration;
+module.exports._justificationUploads = justificationUploads;

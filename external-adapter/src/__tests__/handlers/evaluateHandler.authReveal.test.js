@@ -109,7 +109,11 @@ test('HTTP retries return exactly the original scores, CID and salt without dele
   expect(first.body.data.justificationCid).toBe(`QmJustification:${entry.salt}`);
   expect(second.body).toEqual(first.body);
   expect(mockState.client.ipfsClient.uploadToIPFS).toHaveBeenCalledTimes(1);
-  expect(await store.get(PADDED)).toEqual({ ...entry, justificationCid: 'QmJustification' });
+  // the commitment as it was, plus the CID and the document's exact bytes (kept so that every upload
+  // attempt pins the same bytes: handlers/evaluateHandler.js, the justification upload)
+  const kept = await store.get(PADDED);
+  expect(kept).toEqual({ ...entry, justificationCid: 'QmJustification', justificationJson: expect.any(String) });
+  expect(JSON.parse(kept.justificationJson).justification).toBe(entry.result.justification);
 });
 test('concurrent authorized reveals share one upload; wrong scope cannot join it', async () => {
   let uploaded, finish;
@@ -131,7 +135,8 @@ test('concurrent authorized reveals share one upload; wrong scope cannot join it
 test('upload failure retains state and permits retry', async () => {
   mockState.client.ipfsClient.uploadToIPFS.mockRejectedValueOnce(new Error('Transient upload failure'));
   expect((await handler(body())).statusCode).toBe(500);
-  expect(await store.get(PADDED)).toEqual(entry);
+  // no CID, the commitment intact; the document's bytes are already fixed for the retry
+  expect(await store.get(PADDED)).toEqual({ ...entry, justificationJson: expect.any(String) });
   expect((await handler(body())).statusCode).toBe(200);
   expect(mockState.client.ipfsClient.uploadToIPFS).toHaveBeenCalledTimes(2);
 });
