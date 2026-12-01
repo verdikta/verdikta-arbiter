@@ -41,8 +41,59 @@ import http.cookiejar, json, os, re, sys, time, urllib.error, urllib.request
 
 try:
     import tomllib
-except ImportError:                     # Python < 3.11
+except ImportError:                     # Python < 3.11 (Ubuntu 20.04 and 22.04, Debian 11): see job_fields
     tomllib = None
+if os.environ.get("VERDIKTA_NO_TOMLLIB") == "1":   # tests: take the path an older Python takes
+    tomllib = None
+
+_TOML_ESCAPES = {"b": "\b", "t": "\t", "n": "\n", "f": "\f", "r": "\r", '"': '"', "\\": "\\"}
+
+def _toml_basic(body, multiline):
+    """The value of a TOML basic string's body (between its quotes), escapes resolved."""
+    out, i = [], 0
+    if multiline and body.startswith("\r\n"):
+        body = body[2:]
+    elif multiline and body.startswith("\n"):
+        body = body[1:]                 # a newline right after the opening quotes is trimmed
+    while i < len(body):
+        c = body[i]
+        if c != "\\":
+            out.append(c); i += 1; continue
+        e = body[i + 1:i + 2]
+        if e in _TOML_ESCAPES:
+            out.append(_TOML_ESCAPES[e]); i += 2
+        elif e == "u" or e == "U":
+            n = 4 if e == "u" else 8
+            out.append(chr(int(body[i + 2:i + 2 + n], 16))); i += 2 + n
+        elif multiline and re.match(r"[ \t]*\r?\n", body[i + 1:]):
+            i += 1 + len(re.match(r"\s*", body[i + 1:]).group(0))   # line-ending backslash
+        else:
+            raise Problem(f"the health job template has an escape this tool cannot read: \\{e}")
+    return "".join(out)
+
+def job_fields(text):
+    """name, schedule and observationSource of a rendered job spec.
+
+    Python 3.11 and later read it with tomllib. An older Python has no TOML parser, and this tool used to
+    stop there: registration had already succeeded and locked the stake, no health job was created, and
+    the arbiter froze at its first health call (review 2026-12-01). The template only needs top-level
+    basic strings, one of them multi-line, so those are read here; tests hold the two readings equal.
+    """
+    if tomllib is not None:
+        spec = tomllib.loads(text)
+        return {"name": spec["name"], "schedule": spec.get("schedule"), "observationSource": spec["observationSource"]}
+    out = {}
+    m = re.search(r'(?m)^observationSource[ \t]*=[ \t]*"""(.*?)(?<!\\)"""[ \t]*$', text, re.S)
+    if not m:
+        raise Problem("the health job template has no observationSource = \"\"\"...\"\"\" block")
+    out["observationSource"] = _toml_basic(m.group(1), True)
+    head = text[:m.start()] + text[m.end():]
+    for key in ("name", "schedule"):
+        k = re.search(r'(?m)^' + key + r'[ \t]*=[ \t]*"((?:[^"\\\n]|\\.)*)"[ \t]*(?:#.*)?$', head)
+        out[key] = _toml_basic(k.group(1), False) if k else None
+    if out["name"] is None:
+        raise Problem("the health job template has no name")
+    return out
 
 NAME_PREFIX = "Verdikta arbiter"
 MARKER = "healthState(bytes32 key)"     # what makes a cron job one of ours
@@ -163,8 +214,6 @@ def expected_jobs(root):
     reg = registrations(root)
     if reg is None or not reg["jobs"]:
         return {}
-    if tomllib is None:
-        raise Problem("Python 3.11 or later is needed (tomllib) to read the health job template")
     template_path = os.path.join(root, "chainlink-node", "healthJobSpec")
     try:
         template = open(template_path, encoding="utf-8").read()
@@ -182,9 +231,9 @@ def expected_jobs(root):
                         .replace("{EA_API_TOKEN}", token))
         if re.search(r"\{[A-Z_]+\}|<[A-Z_]+>", text):
             raise Problem(f"the health job template has a placeholder this tool does not fill: {re.search(r'[{<][A-Z_]+[}>]', text).group(0)}")
-        spec = tomllib.loads(text)
+        spec = job_fields(text)
         out[key] = {"name": spec["name"], "toml": text, "dag": spec["observationSource"],
-                    "schedule": spec.get("schedule"), "job_id": job_id}
+                    "schedule": spec["schedule"], "job_id": job_id}
     return out
 
 def is_health_job(job):

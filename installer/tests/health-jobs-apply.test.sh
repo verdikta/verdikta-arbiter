@@ -178,7 +178,18 @@ is "the arbiter job is untouched" "$(state "s['jobs'][0]['attributes']['name']")
 hasnt "apply: never the token" "$out" "$TOKEN"
 hasnt "apply: never the password" "$out" "not-a-real-password"
 run_tool --check; is "after apply: check" "$rc" 0
+# A Python without tomllib (below 3.11: Ubuntu 20.04/22.04, Debian 11) reads the template itself, to the
+# same job: the jobs just created are current to it, and it creates the same ones. It used to stop with
+# "Python 3.11 or later is needed", after registration had already locked the stake.
+with_tomllib="$out"
+rc=0; out=$(VERDIKTA_NO_TOMLLIB=1 "$TOOL" --check 2>&1) || rc=$?
+is "no tomllib: check agrees" "$rc" 0
+is "no tomllib: same report" "$out" "$with_tomllib"
+hasnt "no tomllib: no version demand" "$out" "3.11"
 before=$(state "len(s['calls'])")
+rc=0; out=$(VERDIKTA_NO_TOMLLIB=1 "$TOOL" --apply 2>&1) || rc=$?
+is "no tomllib: apply has nothing to do" "$rc" 0
+is "no tomllib: apply sends nothing" "$(state "len(s['calls'])")" "$before"
 run_tool --apply; is "apply again: nothing to do" "$rc" 0
 is "apply again sends nothing" "$(state "len(s['calls'])")" "$before"
 
