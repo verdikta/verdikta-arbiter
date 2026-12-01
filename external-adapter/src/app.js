@@ -16,17 +16,20 @@ const { getCodeReviewConfig, describeCodeReviewConfig } = require('./codeReview/
 const { describeCanaryFault } = require('./canaryFault');
 const { serverTimeoutMs } = require('./utils/serverTimeout');
 const { createHealthHandler, isHealthRequest } = require('./health/healthHandler');
+const { createAsyncRuns } = require('./services/asyncRuns');
 
 const SERVICE = 'verdikta-external-adapter';
 
 /**
- * @param {{ evaluateHandler?: Function, healthHandler?: Function }} [options]
+ * @param {{ evaluateHandler?: Function, healthHandler?: Function, asyncRuns?: object }} [options]
  * @returns {import('express').Express}
  */
 function createApp(options = {}) {
   const evaluateHandler = (typeof options === 'function' ? options : options.evaluateHandler) || require('./handlers/evaluateHandler');
   const healthHandler = (typeof options === 'object' && options.healthHandler) ||
     createHealthHandler({ logger: evaluateHandler.logger });
+  const asyncRuns = (typeof options === 'object' && options.asyncRuns) ||
+    createAsyncRuns({ evaluate: evaluateHandler, logger: evaluateHandler.logger });
   const app = express();
   app.disable('x-powered-by');
 
@@ -39,6 +42,7 @@ function createApp(options = {}) {
       uptimeSeconds: Math.floor(process.uptime()),
       // #69: shared/cached IPFS fetches (hits, in-flight reuses, entries, bytes)
       ipfsFetchCache: evaluateHandler.fetchCache ? evaluateHandler.fetchCache.stats() : null,
+      asyncEvaluations: asyncRuns.stats(),
       codeReview: describeCodeReviewConfig(getCodeReviewConfig()),
       canaryFault: describeCanaryFault()
     });
@@ -59,7 +63,15 @@ function createApp(options = {}) {
   app.post('/evaluate', requireServiceAuth, express.json(), async (req, res) => {
     res.set('Cache-Control', 'no-store');
     try {
-      const result = isHealthRequest(req.body) ? await healthHandler(req.body) : await evaluateHandler(req.body);
+      if (isHealthRequest(req.body)) {
+        const result = await healthHandler(req.body);
+        return res.status(result.statusCode || 200).json(result);
+      }
+      // A commit the node asked to be answered asynchronously (its bridge task is async and it gave
+      // a responseURL): answer "pending" now, evaluate in the background, resume the run when done.
+      // The job is then free for other requests, a reveal above all (services/asyncRuns.js).
+      if (asyncRuns.shouldDefer(req.body)) return res.status(200).json(asyncRuns.defer(req.body));
+      const result = await evaluateHandler(req.body);
       res.status(result.statusCode || 200).json(result);
     } catch (error) {
       res.status(500).json({

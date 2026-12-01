@@ -25,6 +25,19 @@
 #              300 s and past the 10 m default, on two nodes side by side (12 minutes):
 #              one on the default config, cut at 600 s, one on the template, answered.
 #
+#   JOB_TIMEOUTS_ONLY=async,health   runs only the named sections (after the common setup):
+#              async   one job, two requests at once: with a synchronous bridge call the second
+#                      waits for the first; with the template's async bridge task the adapter
+#                      answers "pending", the job takes the next request, and each run is resumed
+#                      at /v2/resume/<task id> and lands on chain. A synchronous answer to an async
+#                      task (a reveal) still lands.
+#              health  the health job (chainlink-node/healthJobSpec) against a stand-in keeper: what
+#                      the node sends the adapter as `head`, and its rotateChain on chain.
+#              Both also run at the end of the default run.
+#   JOB_TIMEOUTS_HOSTNET=1   the node uses the host's network and reaches the adapter stand-in, anvil
+#              and Postgres on 127.0.0.1. For a host whose firewall drops traffic from Docker's
+#              bridge to the host (the default run needs the node to reach host.docker.internal).
+#
 # Everything is named job-timeouts-<run id> and removed at the end.
 # Run: bash installer/tests/job-timeouts.integration.sh
 set -eu
@@ -41,6 +54,7 @@ ROOT = sys.argv[1]
 REPO = os.path.dirname(ROOT)
 TOOL = os.path.join(ROOT, 'util', 'apply-job-timeouts.sh')
 JOB_TEMPLATE = open(os.path.join(REPO, 'chainlink-node', 'basicJobSpec')).read()
+HEALTH_TEMPLATE = open(os.path.join(REPO, 'chainlink-node', 'healthJobSpec')).read()
 CONFIG_TEMPLATE = open(os.path.join(REPO, 'chainlink-node', 'config_template.toml')).read()
 IMAGE = 'smartcontract/chainlink:2.23.0'
 POSTGRES = 'postgres:16-alpine'
@@ -57,6 +71,9 @@ DB_PASSWORD = secrets.token_hex(16)
 EA_TOKEN = secrets.token_hex(32)
 FULL = os.environ.get('JOB_TIMEOUTS_FULL') == '1'
 EMULATED = os.environ.get('JOB_TIMEOUTS_EMULATE') == '1'
+HOSTNET = os.environ.get('JOB_TIMEOUTS_HOSTNET') == '1'
+ONLY = {s for s in os.environ.get('JOB_TIMEOUTS_ONLY', '').split(',') if s}
+HOST = {}   # HOSTNET: the host ports of anvil ('anvil') and of each node's Postgres and web server
 OLD_LIMIT = 300
 
 work = tempfile.mkdtemp(prefix=RUN + '-')
@@ -86,9 +103,26 @@ def cleanup():
 
 # ── A fake External Adapter ──────────────────────────────────────────────────
 seen = []
+resumes = []   # what the node answered to each resume: {'agg', 'status', 'body'}
+HEALTH_PREIMAGE = '0x' + 'ab' * 32
+HEALTH_NEW_HEAD = '0x' + 'cd' * 32
+def resume_run(url, agg, answer, delay):
+    """What the adapter does after answering "pending": the evaluation, then the run's resume."""
+    time.sleep(delay)
+    req = urllib.request.Request(url, json.dumps({'value': answer}).encode(), {'Content-Type': 'application/json'}, method='PATCH')
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            resumes.append({'agg': agg, 'status': r.status, 'body': r.read().decode()[:300]})
+    except urllib.error.HTTPError as e:
+        resumes.append({'agg': agg, 'status': e.code, 'body': e.read().decode()[:300]})
+    except Exception as e:
+        resumes.append({'agg': agg, 'status': 0, 'body': str(e)[:300]})
+
 class FakeEA(http.server.BaseHTTPRequestHandler):
     delay = {}
     during = {}  # aggId -> something done while the adapter is working on that request
+    pending = set()  # paths on which a request that carries a responseURL is answered "pending"
+    resume_base = {}  # path -> where this stand-in reaches the node (the adapter's EA_CHAINLINK_URL)
     def log_message(self, *a):
         pass
     def do_POST(self):
@@ -98,9 +132,21 @@ class FakeEA(http.server.BaseHTTPRequestHandler):
         if agg in FakeEA.during:
             FakeEA.during.pop(agg)()
             time.sleep(4)
-        time.sleep(FakeEA.delay.get(self.path, 0))
-        out = json.dumps({'jobRunID': '1', 'statusCode': 200, 'status': 'success',
-                          'data': {'aggregatedScore': [600000, 400000], 'justificationCid': 'QmFakeJustification'}}).encode()
+        answer = {'jobRunID': '1', 'statusCode': 200, 'status': 'success',
+                  'data': {'aggregatedScore': [600000, 400000], 'justificationCid': 'QmFakeJustification'}}
+        if 'healthKey' in body.get('data', {}):
+            answer = {'jobRunID': '1', 'statusCode': 200, 'status': 'success',
+                      'data': {'answer': True, 'preimage': HEALTH_PREIMAGE, 'newHead': HEALTH_NEW_HEAD}}
+        elif self.path in FakeEA.pending and body.get('responseURL'):
+            # The adapter's asynchronous commit (external-adapter/src/services/asyncRuns.js)
+            url = body['responseURL']
+            if self.path in FakeEA.resume_base:
+                url = FakeEA.resume_base[self.path] + url[url.index('/v2/resume/'):]
+            threading.Thread(target=resume_run, args=(url, agg, answer, FakeEA.delay.get(self.path, 0)), daemon=True).start()
+            answer = {'jobRunID': '1', 'pending': True}
+        else:
+            time.sleep(FakeEA.delay.get(self.path, 0))
+        out = json.dumps(answer).encode()
         try:
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
@@ -111,12 +157,13 @@ class FakeEA(http.server.BaseHTTPRequestHandler):
             pass
 ea = http.server.ThreadingHTTPServer(('0.0.0.0', 0), FakeEA)
 threading.Thread(target=ea.serve_forever, daemon=True).start()
-EA_URL = f'http://host.docker.internal:{ea.server_port}'
+EA_URL = f'http://127.0.0.1:{ea.server_port}' if HOSTNET else f'http://host.docker.internal:{ea.server_port}'
 
 # ── Nodes ────────────────────────────────────────────────────────────────────
 def render_config(without_job_pipeline=False, max_run=None, default_timeout=None):
     text = CONFIG_TEMPLATE
-    nodes = f'[[EVM.Nodes]]\nName="anvil"\nWSURL="ws://{RUN}-anvil:8545"\nHTTPURL="http://{RUN}-anvil:8545"\n'
+    anvil = f'127.0.0.1:{HOST["anvil"]}' if HOSTNET else f'{RUN}-anvil:8545'
+    nodes = f'[[EVM.Nodes]]\nName="anvil"\nWSURL="ws://{anvil}"\nHTTPURL="http://{anvil}"\n'
     for k, v in {'<CHAIN_ID>': '31337', '<TIP_CAP_DEFAULT>': '1 gwei', '<FEE_CAP_DEFAULT>': '20 gwei', '<EVM_NODES_BLOCK>': nodes}.items():
         text = text.replace(k, v)
     if without_job_pipeline:
@@ -136,15 +183,25 @@ class Node:
         self.pg = self.name + '-pg'
         self.config_path = os.path.join(self.dir, 'config.toml')
         self.api_path = os.path.join(self.dir, '.api')
-        open(self.config_path, 'w').write(config)
         open(self.api_path, 'w').write(f'{EMAIL}\n{PASSWORD}\n')
+        containers.append(self.pg)
+        sh('docker', 'run', '-d', '--name', self.pg, '--network', RUN, *(('-p', '127.0.0.1::5432') if HOSTNET else ()),
+           '-e', f'POSTGRES_PASSWORD={DB_PASSWORD}', POSTGRES)
+        db = f'{self.pg}:5432'
+        if HOSTNET:
+            # the node shares the host's network: its own web port, and Postgres on a published one
+            with __import__('socket').socket() as s:
+                s.bind(('127.0.0.1', 0))
+                self.port = s.getsockname()[1]
+            db = '127.0.0.1:' + sh('docker', 'port', self.pg, '5432/tcp').stdout.strip().split('\n')[0].rsplit(':', 1)[1]
+            config = config.replace('[WebServer]\n', f'[WebServer]\nHTTPPort={self.port}\n', 1)
+            config = re.sub(r'^BridgeResponseURL=.*$', f'BridgeResponseURL="http://127.0.0.1:{self.port}"', config, flags=re.M)
+        open(self.config_path, 'w').write(config)
         open(os.path.join(self.dir, 'secrets.toml'), 'w').write(
-            f"[Database]\nURL = 'postgresql://postgres:{DB_PASSWORD}@{self.pg}:5432/postgres?sslmode=disable'\n"
+            f"[Database]\nURL = 'postgresql://postgres:{DB_PASSWORD}@{db}/postgres?sslmode=disable'\n"
             f"[Password]\nKeystore = '{KEYSTORE}'\n")
         for f in os.listdir(self.dir):
             os.chmod(os.path.join(self.dir, f), 0o644)
-        containers.append(self.pg)
-        sh('docker', 'run', '-d', '--name', self.pg, '--network', RUN, '-e', f'POSTGRES_PASSWORD={DB_PASSWORD}', POSTGRES)
         # Over TCP: the image's first, init-only server listens on the socket alone.
         for _ in range(60):
             if sh('docker', 'exec', self.pg, 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres', check=False).returncode == 0:
@@ -159,13 +216,13 @@ class Node:
         authorize_sender(self.key)
 
     def create(self):
-        sh('docker', 'run', '-d', '--platform', 'linux/amd64', '--name', self.name, '--network', RUN, '-v', f'{self.dir}:/chainlink',
-           '--add-host=host.docker.internal:host-gateway', '-p', '127.0.0.1::6688', IMAGE,
+        net = ('--network', 'host') if HOSTNET else ('--network', RUN, '--add-host=host.docker.internal:host-gateway', '-p', '127.0.0.1::6688')
+        sh('docker', 'run', '-d', '--platform', 'linux/amd64', '--name', self.name, *net, '-v', f'{self.dir}:/chainlink', IMAGE,
            'node', '-config', '/chainlink/config.toml', '-secrets', '/chainlink/secrets.toml', 'start', '-a', '/chainlink/.api')
         self.wait()
 
     def wait(self):
-        self.url = 'http://' + sh('docker', 'port', self.name, '6688/tcp').stdout.strip().split('\n')[0]
+        self.url = f'http://127.0.0.1:{self.port}' if HOSTNET else 'http://' + sh('docker', 'port', self.name, '6688/tcp').stdout.strip().split('\n')[0]
         for _ in range(900 if EMULATED else 180):
             try:
                 self.login()
@@ -420,8 +477,10 @@ def main():
     sh('docker', 'network', 'create', RUN)
     sh('docker', 'pull', '--platform', 'linux/amd64', IMAGE, timeout=900)
     containers.append(f'{RUN}-anvil')
-    sh('docker', 'run', '-d', '--name', f'{RUN}-anvil', '--network', RUN, '--entrypoint', 'anvil', FOUNDRY,
-       '--host', '0.0.0.0', '--block-time', '1', '--chain-id', '31337', timeout=600)
+    sh('docker', 'run', '-d', '--name', f'{RUN}-anvil', '--network', RUN, *(('-p', '127.0.0.1::8545') if HOSTNET else ()),
+       '--entrypoint', 'anvil', FOUNDRY, '--host', '0.0.0.0', '--block-time', '1', '--chain-id', '31337', timeout=600)
+    if HOSTNET:
+        HOST['anvil'] = sh('docker', 'port', f'{RUN}-anvil', '8545/tcp').stdout.strip().split('\n')[0].rsplit(':', 1)[1]
     for _ in range(60):
         if sh('docker', 'exec', f'{RUN}-anvil', 'cast', 'block-number', '--rpc-url', 'http://localhost:8545', check=False).returncode == 0:
             break
@@ -430,6 +489,15 @@ def main():
     contract = deploy_operator()
     print(f'operator at {contract}, LINK {CHAIN["link"]}, keeper {CHAIN["keeper"]}, consumer {CHAIN["consumer"]}')
     ok('the operator reports request-authorization v1', call(contract, 'requestAuthorizationVersion()(uint256)').split()[0] == '1')
+
+    if ONLY:
+        n = Node('n', render_config())
+        n.add_bridge('verdikta-ai', EA_URL + '/n')
+        if 'async' in ONLY:
+            async_section(n, '/n', contract)
+        if 'health' in ONLY:
+            health_section(n, '/n')
+        return
 
     print('\n== the 10 m default, and a config change at a restart ==')
     a = Node('a', render_config(without_job_pipeline=True))
@@ -674,6 +742,123 @@ def main():
            f"{run_seconds(rc_run):.0f}s: {fetch_of(rc_run).get('error')}" if rc_run else 'no run')
         ok('template: the 840 s job answers at 660 s, past the old 300 s and the 10 m default', rd_run is not None and not fetch_of(rd_run).get('error') and 655 <= run_seconds(rd_run) <= 680,
            f"{run_seconds(rd_run):.0f}s: {fetch_of(rd_run).get('error')}" if rd_run else 'no run')
+
+    # the last two sections of the default run; JOB_TIMEOUTS_ONLY runs them alone
+    async_section(a, '/a', contract)
+    health_section(a, '/a')
+
+def at(path, agg):
+    return answers(path, agg)[0]['at']
+
+def async_section(node, path, contract):
+    """One job, two requests at once (review 2026-12-01). A direct-request job handles one log at a
+    time and waits for its pipeline, so a synchronous bridge call makes the job deaf for as long as
+    an evaluation runs: a reveal for another round waits behind it. The template's bridge task is
+    async: the adapter answers a commit "pending", the run is suspended, the job goes on, and the
+    adapter resumes the run when the evaluation is done."""
+    print('\n== one job, two requests at once: synchronous, then the template\'s async bridge task ==')
+    WORK = 20
+    FakeEA.delay[path] = WORK
+    if not HOSTNET:
+        FakeEA.resume_base[path] = node.url        # the node's own address is not this host's
+    ok('the template\'s bridge task is async', 'async="true"' in JOB_TEMPLATE)
+    ok('the config template gives the node its resume address', re.search(r'^BridgeResponseURL=', CONFIG_TEMPLATE, re.M) is not None)
+
+    sync = node.add_job(render_job(node, 21, contract).replace('async="true"', ''))
+    ext = sync['attributes']['externalJobID']
+    had = fulfillments()
+    emit_request(contract, ext, 'sync1')
+    emit_request(contract, ext, 'sync2')
+    ok('synchronous: both requests reach the adapter', wait_answer(path, 'sync1', 120) and wait_answer(path, 'sync2', 120))
+    if answers(path, 'sync1') and answers(path, 'sync2'):
+        gap = at(path, 'sync2') - at(path, 'sync1')
+        print(f'  measured: synchronous, the second request reached the adapter {gap:.1f} s after the first (the work takes {WORK} s)')
+        ok('synchronous: the second waits for the first', gap >= WORK - 2, f'{gap:.1f} s')
+        ok('synchronous: no resume address is sent', 'responseURL' not in answers(path, 'sync1')[0]['body'])
+    ok('synchronous: both land on chain', wait_fulfillments(had + 2, 120) >= had + 2, f'fulfillments {had} -> {fulfillments()}')
+
+    FakeEA.pending.add(path)
+    job = node.add_job(render_job(node, 22, contract))
+    ext = job['attributes']['externalJobID']
+    had = fulfillments()
+    emit_request(contract, ext, 'async1')
+    emit_request(contract, ext, 'async2')
+    ok('async: both requests reach the adapter', wait_answer(path, 'async1', 120) and wait_answer(path, 'async2', 120))
+    if answers(path, 'async1') and answers(path, 'async2'):
+        gap = at(path, 'async2') - at(path, 'async1')
+        print(f'  measured: async, the second request reached the adapter {gap:.1f} s after the first (the work takes {WORK} s)')
+        ok('async: the second does not wait for the first', gap < WORK / 2, f'{gap:.1f} s')
+        url = answers(path, 'async1')[0]['body'].get('responseURL', '')
+        ok('async: the node gives its resume address and the task id', re.search(r'^http://[^/]+/v2/resume/[0-9a-f-]{36}$', url) is not None, url)
+    ok('async: both runs are resumed', wait_fulfillments(had + 2, 150) >= had + 2 or len([r for r in resumes if r['agg'] in ('async1', 'async2')]) == 2,
+       json.dumps(resumes)[:400])
+    mine = [r for r in resumes if r['agg'] in ('async1', 'async2')]
+    ok('async: the node accepts each resume', len(mine) == 2 and all(r['status'] == 200 for r in mine), json.dumps(mine)[:400])
+    ok('async: both answers land on chain', wait_fulfillments(had + 2, 150) >= had + 2, f'fulfillments {had} -> {fulfillments()}')
+    ok('async: the consumer holds the scores and the CID of the resumed answer', call(CHAIN['consumer'], 'lastCid()(string)').strip('"') == 'QmFakeJustification'
+       and '600000' in call(CHAIN['consumer'], 'lastScores()(uint256[])'), call(CHAIN['consumer'], 'lastCid()(string)'))
+
+    # A reveal, a health call or an older adapter: an async task answered in place.
+    FakeEA.pending.discard(path)
+    FakeEA.delay[path] = 0
+    had = fulfillments()
+    emit_request(contract, ext, 'asyncInPlace')
+    ok('async task, answered in place (a reveal): the bridge is called', wait_answer(path, 'asyncInPlace', 120))
+    ok('and its answer lands on chain', wait_fulfillments(had + 1, 120) >= had + 1, f'fulfillments {had} -> {fulfillments()}')
+
+    # A commit running in the background does not hold a reveal up.
+    FakeEA.pending.add(path)
+    FakeEA.delay[path] = 40
+    emit_request(contract, ext, 'slowCommit')
+    ok('a slow commit is taken', wait_answer(path, 'slowCommit', 120))
+    FakeEA.pending.discard(path)
+    FakeEA.delay[path] = 0
+    had = fulfillments()
+    t0 = time.time()
+    emit_request(contract, ext, 'revealMeanwhile')
+    ok('a reveal for the same job reaches the adapter while the commit still runs', wait_answer(path, 'revealMeanwhile', 30), f'{time.time() - t0:.1f} s')
+    ok('and lands on chain before the commit is done', wait_fulfillments(had + 1, 30) >= had + 1 and not [r for r in resumes if r['agg'] == 'slowCommit'],
+       f'fulfillments {had} -> {fulfillments()}')
+    ok('the slow commit lands when it is done', wait_fulfillments(had + 2, 120) >= had + 2, f'fulfillments {had} -> {fulfillments()}')
+    FakeEA.delay.pop(path, None)
+
+def health_section(node, path):
+    """The health job on the real node (review 2026-12-01, the finding that froze every arbiter):
+    what `head`, a bytes32 from ethabidecode, looks like in the bridge request, and the answer on chain."""
+    print('\n== the health job: what the adapter is sent as the head, and rotateChain on chain ==')
+    head = '0x' + ''.join(f'{(7 * i + 3) & 0xff:02x}' for i in range(32))
+    key = '0x' + '5e' * 32
+    keeper = deploy('StandIns.sol', 'HealthKeeperStandIn', 'constructor(bytes32)', head)
+    text = (HEALTH_TEMPLATE.replace('{JOB_NAME}', 'Verdikta arbiter it').replace('{KEEPER_ADDRESS}', keeper)
+            .replace('{ARBITER_KEY}', key).replace('<CHAIN_ID>', '31337').replace('{EA_API_TOKEN}', EA_TOKEN))
+    ok('the template is fully rendered', re.search(r'\{[A-Z_]+\}|<[A-Z_]+>', text) is None)
+    node.add_job(text)
+    until = time.time() + 90
+    calls = []
+    while time.time() < until and not calls:
+        calls = [e for e in seen if e['path'] == path and 'healthKey' in e['body'].get('data', {})]
+        time.sleep(1)
+    ok('the health job calls the bridge while a call is pending', bool(calls))
+    if calls:
+        sent = calls[0]['body']['data']
+        print(f'  measured: the node sends head as {json.dumps(sent.get("head"))[:120]}')
+        as_hex = None
+        if isinstance(sent.get('head'), list) and len(sent['head']) == 32:
+            as_hex = '0x' + ''.join(f'{b:02x}' for b in sent['head'])
+        elif isinstance(sent.get('head'), str):
+            as_hex = sent['head'].lower()
+        ok('the head is the keeper\'s, as 32 byte values or as hex (the adapter takes both)', as_hex == head, json.dumps(sent.get('head'))[:160])
+        ok('the key is the job\'s', sent.get('healthKey') == key, str(sent.get('healthKey')))
+        ok('with the job\'s bearer credential', calls[0]['auth'] == f'Bearer {EA_TOKEN}')
+    until = time.time() + 90
+    while time.time() < until and call(keeper, 'rotations()(uint256)').split()[0] == '0':
+        time.sleep(1)
+    ok('rotateChain lands on chain', call(keeper, 'rotations()(uint256)').split()[0] == '1', call(keeper, 'rotations()(uint256)'))
+    ok('with the key, the preimage and the new head the adapter gave', call(keeper, 'lastKey()(bytes32)') == key
+       and call(keeper, 'lastPreimage()(bytes32)') == HEALTH_PREIMAGE and call(keeper, 'lastNewHead()(bytes32)') == HEALTH_NEW_HEAD,
+       call(keeper, 'lastPreimage()(bytes32)'))
+    time.sleep(25)
+    ok('with no call pending the job sends nothing more', call(keeper, 'rotations()(uint256)').split()[0] == '1')
 
 try:
     main()

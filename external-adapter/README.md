@@ -82,6 +82,19 @@ AI_TIMEOUT=300000              # Request timeout when calling the AI Node (ms)
 # How long a failed IPFS fetch keeps trying (with backoff) before the run fails or declines the
 # round as unreachable. 0 = one attempt. Rate limits and gateway errors (429, 5xx) never decline.
 # EA_FETCH_PERSIST_MS=60000
+# Commits are answered asynchronously when the node's job asks for it (the job's bridge task is
+# async and the node has [WebServer] BridgeResponseURL): the adapter answers "pending", evaluates in
+# the background and resumes the run, so the job can take a reveal meanwhile. At most this many
+# evaluations run at once; the rest wait in arrival order.
+# EA_MAX_CONCURRENT_EVALUATIONS=6
+# Where the adapter reaches its Chainlink node to resume a run, when that is not the address the
+# node gives for itself (BridgeResponseURL, http://localhost:6688 in the installer's config).
+# EA_CHAINLINK_URL=
+# 0 answers every request synchronously, as before (a job then handles one request at a time).
+# EA_ASYNC_COMMITS=1
+# How long a reveal waits for the justification's upload before it answers with the CID computed
+# from the document's bytes (the upload continues in the background). The reveal window is 120 s.
+# EA_REVEAL_UPLOAD_WAIT_MS=30000
 # IPFS_FETCH_CACHE_MAX_ENTRIES=32
 # IPFS_FETCH_CACHE_MAX_BYTES=67108864
 # Work limits (src/utils/workBudget.js): the requester writes the jury, the iterations

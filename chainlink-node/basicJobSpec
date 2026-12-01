@@ -24,6 +24,7 @@ observationSource = """
                      name="verdikta-ai"
                      headers="[\\\"Authorization\\\", \\\"Bearer {EA_API_TOKEN}\\\"]"
                      timeout="840s"
+                     async="true"
                      requestData="{\\"id\\": $(jobSpec.externalJobID), \\"data\\": {\\"cid\\": $(decode_cbor.cid), \\"aggId\\": $(decode_cbor.aggId)}}"]
     
 

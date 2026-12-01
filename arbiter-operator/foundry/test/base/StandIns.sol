@@ -98,6 +98,34 @@ contract ReputationKeeperStandIn {
     }
 }
 
+/// @title HealthKeeperStandIn
+/// @notice The two keeper functions the node's health job uses, so the job can be run on a real
+///         Chainlink node (installer/tests/job-timeouts.integration.sh): healthState reports a
+///         pending call and a head, and rotateChain records what the job sent.
+contract HealthKeeperStandIn {
+    bytes32 public head;
+    bool public pending = true;
+    uint256 public rotations;
+    bytes32 public lastKey;
+    bytes32 public lastPreimage;
+    bytes32 public lastNewHead;
+
+    constructor(bytes32 head_) {
+        head = head_;
+    }
+
+    function healthState(bytes32) external view returns (bool, uint256, bytes32) {
+        return (pending, block.timestamp, head);
+    }
+
+    function rotateChain(bytes32 key, bytes32 preimage, bytes32 newHead) external {
+        (lastKey, lastPreimage, lastNewHead) = (key, preimage, newHead);
+        head = newHead;
+        pending = false;
+        rotations++;
+    }
+}
+
 /// @title ConsumerStandIn
 /// @notice A requester: it pays for a request with LINK's transferAndCall, as Chainlink clients do
 /// (operatorRequest, data version 2), and records the multi-word response the operator delivers to

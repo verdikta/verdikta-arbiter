@@ -4,6 +4,11 @@ Level="warn"
 [WebServer]
 AllowOrigins="*"
 SecureCookies=false
+# Where the External Adapter reaches this node to resume a run. The evaluation job's bridge task is
+# async: for a commit the adapter answers "pending" at once and calls <this>/v2/resume/<task id> when
+# the evaluation is done, so the job can take other requests (a reveal above all) meanwhile. Without
+# this the node sends no address and the adapter answers synchronously, one request at a time.
+BridgeResponseURL="http://localhost:6688"
 
 [WebServer.TLS]
 HTTPSPort=0

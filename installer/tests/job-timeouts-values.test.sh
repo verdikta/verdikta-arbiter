@@ -40,7 +40,10 @@ grep -qE '^TX_GAS = 9000000 ' "$ROOT/util/apply-job-timeouts.sh" && ok || bad "a
 # aggregator's finalizing reveal, 2026-11-20). A
 # later template change needs its own review of what it does to text-mode jobs,
 # its own run on the binary, and a new hash here.
-NORMALIZED_HARDENED_TEMPLATE=914c3681bac482dab05af04f0db732e2e2d62561fb0ecd267372bf551aeb98ad
+# 2026-12-01: the bridge task became async="true" (a commit is answered "pending" and the run resumed,
+# so the job is not deaf during an evaluation; 914c3681… before). Run on the binary by
+# job-timeouts.integration.sh's async section: both forms of answer land on chain.
+NORMALIZED_HARDENED_TEMPLATE=37c805ccaaec9f79b11da24a9299c52699850b65fb8fe47d793f61de4a9a42fb
 got=$(python3 - "$JOB" <<'PY'
 import hashlib, re, sys
 s = open(sys.argv[1]).read()
