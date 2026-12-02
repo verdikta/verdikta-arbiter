@@ -85,8 +85,14 @@ AI_TIMEOUT=300000              # Request timeout when calling the AI Node (ms)
 # Commits are answered asynchronously when the node's job asks for it (the job's bridge task is
 # async and the node has [WebServer] BridgeResponseURL): the adapter answers "pending", evaluates in
 # the background and resumes the run, so the job can take a reveal meanwhile. At most this many
-# evaluations run at once; the rest wait in arrival order.
-# EA_MAX_CONCURRENT_EVALUATIONS=6
+# evaluations run at once (a node has up to 10 jobs); the rest wait in arrival order.
+# EA_MAX_CONCURRENT_EVALUATIONS=10
+# A commit that has waited this long for a slot is not evaluated (its run fails, no commit for that
+# seat): started that late it would land after its round, at the cost of the model calls. 0 = no limit.
+# EA_MAX_QUEUE_WAIT_MS=120000
+# How many commits may wait for a slot (default 3 x EA_MAX_CONCURRENT_EVALUATIONS); past that a
+# commit is refused at once.
+# EA_MAX_QUEUED_EVALUATIONS=30
 # Where the adapter reaches its Chainlink node to resume a run, when that is not the address the
 # node gives for itself (BridgeResponseURL, http://localhost:6688 in the installer's config).
 # EA_CHAINLINK_URL=

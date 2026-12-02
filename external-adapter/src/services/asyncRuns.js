@@ -17,16 +17,42 @@
  * job) are answered synchronously, as before.
  *
  * Evaluations no longer queue in the node, so they queue here: at most EA_MAX_CONCURRENT_EVALUATIONS
- * (6 by default) run at once, the rest wait in arrival order.
+ * (10 by default: a node has up to 10 jobs, and before this each ran its own evaluation) run at once,
+ * the rest wait in arrival order. Review 2026-12-01 on the queue:
+ *  - A request is stamped with its arrival time, which the handler takes as its start: the
+ *    code-review deadline runs from receipt, not from when a slot came free.
+ *  - A request that has waited longer than EA_MAX_QUEUE_WAIT_MS (120 s by default) is not evaluated:
+ *    its run is resumed with an error. The adapter is not told a round's deadline, but the shortest
+ *    round is 300 s and an evaluation takes one to four minutes, so a commit started that late lands
+ *    after its round; evaluating it would spend model calls for nothing and hold a slot that a
+ *    fresh request could use.
+ *  - At most EA_MAX_QUEUED_EVALUATIONS (3 x the concurrency by default) wait. Past that a commit is
+ *    refused at once (the caller answers 503, the run fails): more could not start within the wait
+ *    limit anyway, and a requester sending many rounds cannot grow this process's memory.
  */
 
 const RESUME_PATH = /^\/(?:.*\/)?v2\/resume\/[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$/;
-const DEFAULT_MAX_CONCURRENT = 6;
+const DEFAULT_MAX_CONCURRENT = 10;
+const DEFAULT_MAX_QUEUE_WAIT_MS = 120_000;
+const QUEUE_FACTOR = 3;
 const RESUME_TRIES = 6;
 
 function maxConcurrentFromEnv(env = process.env) {
   const n = Number(env.EA_MAX_CONCURRENT_EVALUATIONS);
   return Number.isInteger(n) && n >= 1 ? n : DEFAULT_MAX_CONCURRENT;
+}
+
+/** How long a queued commit may wait for a slot before it is given up, in ms (0 = no limit). */
+function maxQueueWaitFromEnv(env = process.env) {
+  if (env.EA_MAX_QUEUE_WAIT_MS === undefined || env.EA_MAX_QUEUE_WAIT_MS === '') return DEFAULT_MAX_QUEUE_WAIT_MS;
+  const n = Number(env.EA_MAX_QUEUE_WAIT_MS);
+  return Number.isInteger(n) && n >= 0 ? n : DEFAULT_MAX_QUEUE_WAIT_MS;
+}
+
+/** How many commits may wait for a slot. */
+function maxQueuedFromEnv(env = process.env, maxConcurrent = maxConcurrentFromEnv(env)) {
+  const n = Number(env.EA_MAX_QUEUED_EVALUATIONS);
+  return Number.isInteger(n) && n >= 0 && env.EA_MAX_QUEUED_EVALUATIONS !== '' ? n : QUEUE_FACTOR * maxConcurrent;
 }
 
 /** The URL to resume a run at, or null when `value` is not one this adapter will call. */
@@ -51,16 +77,20 @@ function resumeUrl(value, env = process.env) {
 
 /**
  * @param {object} o
- * @param {(body: object) => Promise<object>} o.evaluate  the evaluate handler
+ * @param {(body: object, options: {receivedAt: number}) => Promise<object>} o.evaluate  the evaluate handler
  * @param {object} [o.logger]
  * @param {number} [o.maxConcurrent]
+ * @param {number} [o.maxQueueWaitMs]  0 = a queued request never expires
+ * @param {number} [o.maxQueued]
+ * @param {() => number} [o.now]
  * @param {typeof fetch} [o.fetchImpl]
  * @param {(ms: number) => Promise<void>} [o.sleep]
  */
-function createAsyncRuns({ evaluate, logger = null, maxConcurrent = maxConcurrentFromEnv(), fetchImpl = (...a) => fetch(...a), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), env = process.env }) {
+function createAsyncRuns({ evaluate, logger = null, env = process.env, maxConcurrent = maxConcurrentFromEnv(env), maxQueueWaitMs = maxQueueWaitFromEnv(env),
+  maxQueued = maxQueuedFromEnv(env, maxConcurrent), fetchImpl = (...a) => fetch(...a), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = () => Date.now() }) {
   const waiting = [];
   let running = 0;
-  const counters = { deferred: 0, resumed: 0, resumeFailed: 0, maxQueued: 0 };
+  const counters = { deferred: 0, resumed: 0, resumeFailed: 0, maxQueued: 0, expired: 0, refused: 0 };
   const log = (level, message) => { if (logger && logger[level]) logger[level](message); };
 
   /** Is this a commit request the node asked to be answered asynchronously? */
@@ -90,12 +120,12 @@ function createAsyncRuns({ evaluate, logger = null, maxConcurrent = maxConcurren
     return false;
   }
 
-  async function work(body, url) {
+  async function work(body, url, receivedAt) {
     const id = (body && body.id) || 'unknown';
     let payload;
     try {
       const { responseURL, ...request } = body;          // the handler sees the request as a synchronous one
-      const result = await evaluate(request);
+      const result = await evaluate(request, { receivedAt });
       // what a synchronous answer with an error status does to the run: the bridge task fails
       if (result && (result.statusCode || 200) >= 400) payload = { error: String(result.error || `the adapter answered ${result.statusCode}`).slice(0, 500) };
       else payload = { value: result };
@@ -108,24 +138,41 @@ function createAsyncRuns({ evaluate, logger = null, maxConcurrent = maxConcurren
   function pump() {
     while (running < maxConcurrent && waiting.length > 0) {
       const job = waiting.shift();
+      const waited = now() - job.receivedAt;
+      if (maxQueueWaitMs > 0 && waited > maxQueueWaitMs) {
+        // too late to be worth evaluating: fail the run instead (it does not take a slot)
+        const id = (job.body && job.body.id) || 'unknown';
+        counters.expired++;
+        log('warn', `[async ${id}] waited ${Math.round(waited / 1000)} s for a slot, over the ${Math.round(maxQueueWaitMs / 1000)} s limit: not evaluated (no commit for this seat). Raise EA_MAX_CONCURRENT_EVALUATIONS if this node has the capacity.`);
+        resume(job.url, { error: 'The arbiter was busy: the request waited too long to be evaluated' }, id).catch(() => {});
+        continue;
+      }
       running++;
-      work(job.body, job.url).catch(() => {}).finally(() => { running--; pump(); });
+      work(job.body, job.url, job.receivedAt).catch(() => {}).finally(() => { running--; pump(); });
     }
   }
 
-  /** Take a commit request for background evaluation. The caller answers `{pending: true}`. */
+  /**
+   * Take a commit request for background evaluation. The caller answers `{pending: true}`, or, when
+   * this returns null (every slot is busy and the queue is full), an error: the request is not taken.
+   */
   function defer(body) {
     const url = resumeUrl(body.responseURL, env);
     if (!url) throw new Error('not an asynchronous request');
+    if (running >= maxConcurrent && waiting.length >= maxQueued) {
+      counters.refused++;
+      log('warn', `[async ${(body && body.id) || 'unknown'}] refused: ${running} evaluations are running and ${waiting.length} are waiting (EA_MAX_QUEUED_EVALUATIONS=${maxQueued})`);
+      return null;
+    }
     counters.deferred++;
-    waiting.push({ body, url });
+    waiting.push({ body, url, receivedAt: now() });
     counters.maxQueued = Math.max(counters.maxQueued, waiting.length);
     if (waiting.length > maxConcurrent) log('warn', `[async] ${waiting.length} evaluations are waiting behind ${running} running (EA_MAX_CONCURRENT_EVALUATIONS=${maxConcurrent})`);
     pump();
     return { jobRunID: (body && body.id) || 'unknown', pending: true };
   }
 
-  return { shouldDefer, defer, stats: () => ({ ...counters, running, queued: waiting.length, maxConcurrent }) };
+  return { shouldDefer, defer, stats: () => ({ ...counters, running, queued: waiting.length, maxConcurrent, queueLimit: maxQueued, maxQueueWaitMs }) };
 }
 
-module.exports = { createAsyncRuns, resumeUrl, maxConcurrentFromEnv, DEFAULT_MAX_CONCURRENT };
+module.exports = { createAsyncRuns, resumeUrl, maxConcurrentFromEnv, maxQueueWaitFromEnv, maxQueuedFromEnv, DEFAULT_MAX_CONCURRENT, DEFAULT_MAX_QUEUE_WAIT_MS };

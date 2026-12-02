@@ -70,7 +70,12 @@ function createApp(options = {}) {
       // A commit the node asked to be answered asynchronously (its bridge task is async and it gave
       // a responseURL): answer "pending" now, evaluate in the background, resume the run when done.
       // The job is then free for other requests, a reveal above all (services/asyncRuns.js).
-      if (asyncRuns.shouldDefer(req.body)) return res.status(200).json(asyncRuns.defer(req.body));
+      if (asyncRuns.shouldDefer(req.body)) {
+        const pending = asyncRuns.defer(req.body);
+        if (pending) return res.status(200).json(pending);
+        // every slot is busy and the queue is full: the run fails now instead of waiting past its round
+        return res.status(503).json({ jobRunID: req.body?.id || 'unknown', status: 'errored', statusCode: 503, error: 'The arbiter is busy: too many evaluations are waiting' });
+      }
       const result = await evaluateHandler(req.body);
       res.status(result.statusCode || 200).json(result);
     } catch (error) {

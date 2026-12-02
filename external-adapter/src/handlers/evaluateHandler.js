@@ -117,11 +117,13 @@ async function readManifestJson(extractedPath) {
   }
 }
 
-const evaluate = async (request) => {
+const evaluate = async (request, options = {}) => {
   const { id } = request || {};
   const data = request?.data || {};
   const aggId = typeof data.aggId === 'string' ? data.aggId.toLowerCase() : '';
-  const t0 = Date.now();   
+  // When the request reached this adapter. A commit answered asynchronously may have waited in the
+  // queue (services/asyncRuns.js): its deadlines run from its arrival, not from when a slot came free.
+  const t0 = Number.isFinite(options.receivedAt) ? options.receivedAt : Date.now();
   let   runTag;
   let tempDir; // Declare here so we can reuse if provider error happens
   let modeString = '0'; // visible to the catch: a provider error in mode 1 must not look like a commit
@@ -564,8 +566,8 @@ const evaluate = async (request) => {
  * made by library code (which never sees the job) are logged with this job's
  * run tag. The fetch cache is exposed for /version and tests.
  */
-const evaluateHandler = (request) =>
-  runWithRequestContext({ runTag: `[EA ${request && request.id}]` }, () => evaluate(request));
+const evaluateHandler = (request, options) =>
+  runWithRequestContext({ runTag: `[EA ${request && request.id}]` }, () => evaluate(request, options));
 evaluateHandler.fetchCache = fetchCache;
 evaluateHandler.logger = logger;
 
