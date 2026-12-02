@@ -308,6 +308,7 @@ The response says which form each juror got (`model_results[].pdf_inputs`, see
 - **Size Limits**: Configurable file size limits (default: 50MB)
 - **Content Limits**: Configurable extracted text limits (default: 100k characters)  
 - **Timeout Protection**: Prevents hanging on problematic documents (default: 60s)
+- **Isolation**: Word, PDF and ODT/HTML/CSV parsers run in a child process (`extract-worker.js`), not in the server. A file that makes a parser freeze or run out of memory ends that child; the file is then reported as one whose text could not be extracted.
 - **Fallback Handling**: Graceful degradation if extraction fails
 - **Performance Monitoring**: Tracks extraction time and success rates
 
@@ -325,6 +326,17 @@ The text extraction system can be configured via environment variables or progra
   enableLogging: true                // Log extraction details in development
 }
 ```
+
+Limits on the parser's child process, set in the environment (`.env.local`); the defaults are in brackets:
+
+| Variable | Meaning |
+|---|---|
+| `AI_NODE_EXTRACT_TIMEOUT_MS` | Wall-clock limit for one file (60000). The child is killed at the limit, even while the parser is busy. |
+| `AI_NODE_EXTRACT_HEAP_MB` | The child's JavaScript heap limit (512). |
+| `AI_NODE_EXTRACT_RSS_MB` | The child's resident-memory limit (1024); a ZIP-based document unpacks outside the heap. |
+| `AI_NODE_EXTRACT_CONCURRENCY` | How many files are parsed at once (2); the rest wait. |
+
+The worker file is read from the AI node's directory at run time, so it is not part of the Next.js build.
 
 ### Troubleshooting Text Extraction
 

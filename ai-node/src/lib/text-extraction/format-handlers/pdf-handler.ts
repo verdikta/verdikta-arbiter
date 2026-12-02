@@ -1,4 +1,5 @@
 import { FormatHandler } from '../types';
+import { isolationOff, runIsolated } from '../isolated';
 
 type PdfParse = (
   data: Uint8Array,
@@ -54,10 +55,10 @@ export class PDFHandler implements FormatHandler {
     // Attempt 1: pdf-parse (pure JavaScript, no system dependency)
     try {
       console.log('[PDFHandler] Attempting extraction with pdf-parse...');
-      const pdfParse = await loadPdfParse();
-      const pdfData = await pdfParse(plainBytes(buffer), {
-        max: 0, // Parse all pages
-      });
+      // in a child process with a memory and time limit (../isolated.ts), unless that is switched off
+      const pdfData = isolationOff()
+        ? await (await loadPdfParse())(plainBytes(buffer), { max: 0 /* all pages */ })
+        : await runIsolated('pdf-parse', buffer, 'application/pdf').then(r => ({ text: r.text, numpages: r.numpages ?? 0 }));
 
       text = pdfData.text;
       if (text && text.trim().length > 0) {
@@ -74,11 +75,14 @@ export class PDFHandler implements FormatHandler {
     // Attempt 2: textract, which needs poppler's pdftotext on the host
     try {
       console.log('[PDFHandler] Attempting extraction with textract fallback...');
-      const textract = (await import('textract')).default;
-      const { promisify } = await import('util');
-      const textractFromBuffer = promisify(textract.fromBufferWithMime);
-
-      text = await textractFromBuffer('application/pdf', buffer) as string;
+      if (isolationOff()) {
+        const textract = (await import('textract')).default;
+        const { promisify } = await import('util');
+        const textractFromBuffer = promisify(textract.fromBufferWithMime);
+        text = await textractFromBuffer('application/pdf', buffer) as string;
+      } else {
+        text = (await runIsolated('textract', buffer, 'application/pdf')).text;
+      }
 
       if (text && text.trim().length > 0) {
         console.log(`[PDFHandler] textract succeeded, extracted ${text.length} characters`);

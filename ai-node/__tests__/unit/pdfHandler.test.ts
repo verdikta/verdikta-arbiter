@@ -7,6 +7,10 @@
 // (jest gives a test its own copy of process.env, so PATH cannot hide the binary from
 // textract's child process: both conditions are mocked here instead.)
 
+// These tests are about the handler's own logic with the two libraries mocked, so the libraries
+// are called in this process (in the server they run in a child: isolatedExtraction.test.ts).
+process.env.AI_NODE_EXTRACT_INLINE = '1';
+
 import { PDFHandler } from '../../src/lib/text-extraction/format-handlers/pdf-handler';
 import { buildPdf } from '../../test-support/pdf-fixture';
 

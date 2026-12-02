@@ -1,5 +1,6 @@
 import { FormatHandler } from '../types';
 import { promisify } from 'util';
+import { isolationOff, runIsolated } from '../isolated';
 
 /**
  * Textract Fallback Handler
@@ -19,10 +20,16 @@ export class TextractHandler implements FormatHandler {
 
   async extractText(buffer: Buffer, mimeType: string): Promise<string> {
     try {
-      // Dynamic import to avoid build issues with textract
-      const textract = (await import('textract')).default;
-      const textractFromBuffer = promisify(textract.fromBufferWithMime);
-      const text = await textractFromBuffer(mimeType, buffer) as string;
+      let text: string;
+      if (isolationOff()) {
+        // Dynamic import to avoid build issues with textract
+        const textract = (await import('textract')).default;
+        const textractFromBuffer = promisify(textract.fromBufferWithMime);
+        text = await textractFromBuffer(mimeType, buffer) as string;
+      } else {
+        // in a child process with a memory and time limit (../isolated.ts)
+        text = (await runIsolated('textract', buffer, mimeType)).text;
+      }
 
       const cleanedText = this.cleanExtractedText(text);
 

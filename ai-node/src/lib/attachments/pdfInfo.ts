@@ -9,6 +9,7 @@
  */
 
 import { loadPdfParse, plainBytes } from '../text-extraction/format-handlers/pdf-handler';
+import { extractionLimits, isolationOff, runIsolated } from '../text-extraction/isolated';
 
 /** Parsing is bounded: a PDF that takes longer to open than this is treated as unreadable. */
 const PAGE_COUNT_TIMEOUT_MS = 15_000;
@@ -30,6 +31,13 @@ export async function pdfPageCount(buffer: Buffer): Promise<number | null> {
   if (buffer.length > PAGE_COUNT_MAX_BYTES) return null;
   let timer: NodeJS.Timeout | null = null;
   try {
+    if (!isolationOff()) {
+      // in a child process, stopped at the time limit even while the parser is busy (isolated.ts)
+      const counted = await runIsolated('pdf-pages', buffer, 'application/pdf',
+        { ...extractionLimits(), timeoutMs: PAGE_COUNT_TIMEOUT_MS });
+      const n = counted.numpages;
+      return typeof n === 'number' && Number.isInteger(n) && n > 0 ? n : null;
+    }
     const pdfParse = await loadPdfParse();
     const parsed = await Promise.race([
       // One page, and no text built from it: only the document structure is read.

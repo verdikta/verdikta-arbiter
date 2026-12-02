@@ -1,4 +1,5 @@
 import { FormatHandler } from '../types';
+import { isolationOff, runIsolated } from '../isolated';
 
 /**
  * Word Document Format Handler
@@ -16,16 +17,20 @@ export class WordHandler implements FormatHandler {
 
   async extractText(buffer: Buffer, mimeType: string): Promise<string> {
     try {
-      // Dynamic import to avoid build issues
-      const mammoth = (await import('mammoth')).default;
-      // mammoth works with both DOC and DOCX formats
-      const result = await mammoth.extractRawText({ buffer });
-
-      let text = result.value;
-
-      // Log any warnings from mammoth
-      if (result.messages && result.messages.length > 0) {
-        console.warn('Mammoth extraction warnings:', result.messages);
+      let text: string;
+      if (isolationOff()) {
+        // Dynamic import to avoid build issues
+        const mammoth = (await import('mammoth')).default;
+        // mammoth works with both DOC and DOCX formats
+        const result = await mammoth.extractRawText({ buffer });
+        text = result.value;
+        // Log any warnings from mammoth
+        if (result.messages && result.messages.length > 0) {
+          console.warn('Mammoth extraction warnings:', result.messages);
+        }
+      } else {
+        // in a child process with a memory and time limit (../isolated.ts)
+        text = (await runIsolated('mammoth', buffer, mimeType)).text;
       }
 
       // Clean up the extracted text
