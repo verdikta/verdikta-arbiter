@@ -46,6 +46,11 @@ function isWithin(root, candidate) {
 /** Check every existing component, including the leaf, without following links. */
 function resolveEvidenceFile(root, filename, { allowMissing = false } = {}) {
   assertRelativePath(filename);
+  // Longer than any file system holds: a property of the name itself, so the same on every arbiter.
+  // (Left to lstat, it was ENAMETOOLONG: an error no arbiter commits on, for a name the author chose.)
+  if (Buffer.byteLength(filename) > 4096 || filename.split('/').some((part) => Buffer.byteLength(part) > 255)) {
+    throw new UnsafeEvidenceError('a file name is too long', { deterministic: true });
+  }
   if (!fs.lstatSync(root).isDirectory()) throw new UnsafeEvidenceError('evidence root is not a directory');
   const realRoot = fs.realpathSync(root);
   const target = path.resolve(realRoot, filename);
@@ -127,8 +132,20 @@ async function assertBareCID(value) {
 }
 
 /** Preflight ALL references before common can read or download any of them. */
-async function assertManifestReferences(manifest, root) {
+async function assertManifestReferences(manifest, root, budget = workBudgetFromEnv()) {
   if (!manifest || typeof manifest !== 'object') return; // schema validation remains common's job
+  // Each hash reference is one download that common makes while parsing, before the attachment
+  // budget is checked (services/aiClient.js), and one that is not pinned is retried for a minute. A
+  // manifest may list no more of them than the attachments a run may read (review 2026-12-02: 1,000
+  // references to a CID nobody pinned held an evaluation slot for 17 hours).
+  let hashReferences = 0;
+  for (const key of ['additional', 'support']) {
+    if (!Array.isArray(manifest[key])) continue;
+    for (const file of manifest[key]) if (file && typeof file === 'object' && file.hash !== undefined) hashReferences++;
+  }
+  if (hashReferences > budget.maxAttachments) {
+    throw new WorkBudgetError(`the manifest references ${hashReferences} files by hash (at most ${budget.maxAttachments})`);
+  }
   const sections = [
     ['primary', [manifest.primary]],
     ['additional', Array.isArray(manifest.additional) ? manifest.additional : []],

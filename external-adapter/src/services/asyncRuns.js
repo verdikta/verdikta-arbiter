@@ -29,13 +29,21 @@
  *  - At most EA_MAX_QUEUED_EVALUATIONS (3 x the concurrency by default) wait. Past that a commit is
  *    refused at once (the caller answers 503, the run fails): more could not start within the wait
  *    limit anyway, and a requester sending many rounds cannot grow this process's memory.
+ *  - An evaluation has EA_MAX_EVALUATION_MS (900 s by default, counted from the request's arrival;
+ *    0 = no limit) to answer. The longest honest one is a code review, 780 s. Past that its run is
+ *    resumed with an error and its slot is freed (review 2026-12-02: a manifest that keeps the
+ *    adapter fetching held a slot for hours, and ten of them stopped every commit). The work itself
+ *    cannot be interrupted, so it is told its deadline and starts no further download after it
+ *    (services/cidFetchCache.js); whatever it returns later is dropped.
  */
 
 const RESUME_PATH = /^\/(?:.*\/)?v2\/resume\/[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$/;
 const DEFAULT_MAX_CONCURRENT = 10;
 const DEFAULT_MAX_QUEUE_WAIT_MS = 120_000;
+const DEFAULT_MAX_EVALUATION_MS = 900_000;
 const QUEUE_FACTOR = 3;
 const RESUME_TRIES = 6;
+const GIVEN_UP = Symbol('given up');
 
 function maxConcurrentFromEnv(env = process.env) {
   const n = Number(env.EA_MAX_CONCURRENT_EVALUATIONS);
@@ -47,6 +55,13 @@ function maxQueueWaitFromEnv(env = process.env) {
   if (env.EA_MAX_QUEUE_WAIT_MS === undefined || env.EA_MAX_QUEUE_WAIT_MS === '') return DEFAULT_MAX_QUEUE_WAIT_MS;
   const n = Number(env.EA_MAX_QUEUE_WAIT_MS);
   return Number.isInteger(n) && n >= 0 ? n : DEFAULT_MAX_QUEUE_WAIT_MS;
+}
+
+/** How long an evaluation may take from its request's arrival before it is given up, in ms (0 = no limit). */
+function maxEvaluationFromEnv(env = process.env) {
+  if (env.EA_MAX_EVALUATION_MS === undefined || env.EA_MAX_EVALUATION_MS === '') return DEFAULT_MAX_EVALUATION_MS;
+  const n = Number(env.EA_MAX_EVALUATION_MS);
+  return Number.isInteger(n) && n >= 0 ? n : DEFAULT_MAX_EVALUATION_MS;
 }
 
 /** How many commits may wait for a slot. */
@@ -82,15 +97,16 @@ function resumeUrl(value, env = process.env) {
  * @param {number} [o.maxConcurrent]
  * @param {number} [o.maxQueueWaitMs]  0 = a queued request never expires
  * @param {number} [o.maxQueued]
+ * @param {number} [o.maxEvaluationMs]  0 = an evaluation is never given up
  * @param {() => number} [o.now]
  * @param {typeof fetch} [o.fetchImpl]
  * @param {(ms: number) => Promise<void>} [o.sleep]
  */
 function createAsyncRuns({ evaluate, logger = null, env = process.env, maxConcurrent = maxConcurrentFromEnv(env), maxQueueWaitMs = maxQueueWaitFromEnv(env),
-  maxQueued = maxQueuedFromEnv(env, maxConcurrent), fetchImpl = (...a) => fetch(...a), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = () => Date.now() }) {
+  maxQueued = maxQueuedFromEnv(env, maxConcurrent), maxEvaluationMs = maxEvaluationFromEnv(env), fetchImpl = (...a) => fetch(...a), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = () => Date.now() }) {
   const waiting = [];
   let running = 0;
-  const counters = { deferred: 0, resumed: 0, resumeFailed: 0, maxQueued: 0, expired: 0, refused: 0 };
+  const counters = { deferred: 0, resumed: 0, resumeFailed: 0, maxQueued: 0, expired: 0, refused: 0, timedOut: 0 };
   const log = (level, message) => { if (logger && logger[level]) logger[level](message); };
 
   /** Is this a commit request the node asked to be answered asynchronously? */
@@ -125,7 +141,23 @@ function createAsyncRuns({ evaluate, logger = null, env = process.env, maxConcur
     let payload;
     try {
       const { responseURL, ...request } = body;          // the handler sees the request as a synchronous one
-      const result = await evaluate(request, { receivedAt });
+      let result;
+      if (maxEvaluationMs > 0) {
+        const deadlineAt = receivedAt + maxEvaluationMs;
+        const evaluation = evaluate(request, { receivedAt, deadlineAt });   // an async function: it does not throw here
+        Promise.resolve(evaluation).catch(() => {});        // a late failure of a given-up evaluation is not unhandled
+        let timer;
+        const late = new Promise((resolve) => { timer = setTimeout(() => resolve(GIVEN_UP), Math.max(0, deadlineAt - now())); });
+        try { result = await Promise.race([evaluation, late]); } finally { clearTimeout(timer); }
+        if (result === GIVEN_UP) {
+          counters.timedOut++;
+          log('error', `[async ${id}] no answer ${Math.round(maxEvaluationMs / 1000)} s after the request arrived (EA_MAX_EVALUATION_MS): given up, its slot is freed (no commit for this seat)`);
+          await resume(url, { error: 'The evaluation took too long' }, id);
+          return;
+        }
+      } else {
+        result = await evaluate(request, { receivedAt });
+      }
       // what a synchronous answer with an error status does to the run: the bridge task fails
       if (result && (result.statusCode || 200) >= 400) payload = { error: String(result.error || `the adapter answered ${result.statusCode}`).slice(0, 500) };
       else payload = { value: result };
@@ -172,7 +204,7 @@ function createAsyncRuns({ evaluate, logger = null, env = process.env, maxConcur
     return { jobRunID: (body && body.id) || 'unknown', pending: true };
   }
 
-  return { shouldDefer, defer, stats: () => ({ ...counters, running, queued: waiting.length, maxConcurrent, queueLimit: maxQueued, maxQueueWaitMs }) };
+  return { shouldDefer, defer, stats: () => ({ ...counters, running, queued: waiting.length, maxConcurrent, queueLimit: maxQueued, maxQueueWaitMs, maxEvaluationMs }) };
 }
 
-module.exports = { createAsyncRuns, resumeUrl, maxConcurrentFromEnv, maxQueueWaitFromEnv, maxQueuedFromEnv, DEFAULT_MAX_CONCURRENT, DEFAULT_MAX_QUEUE_WAIT_MS };
+module.exports = { createAsyncRuns, resumeUrl, maxConcurrentFromEnv, maxQueueWaitFromEnv, maxQueuedFromEnv, maxEvaluationFromEnv, DEFAULT_MAX_EVALUATION_MS, DEFAULT_MAX_CONCURRENT, DEFAULT_MAX_QUEUE_WAIT_MS };

@@ -298,10 +298,11 @@ async function readDisputeStatement(statementCid, archiveService, assertInTime) 
 // 5–7. the claim at cids[1]
 
 /** The claim's members, or the first one that fails (finding.json, report.md, poc.patch). */
-async function readClaimMembers(root) {
+async function readClaimMembers(root, patchLimit) {
   const failure = (member, check, reason) => ({ failure: { member, check, reason } });
-  const read = async (member) => {
-    const result = await readMember(root, member);
+  const read = async (member, options) => {
+    const result = await readMember(root, member, options);
+    if (result.status === 'oversize') return { oversize: result.size };
     if (result.status === 'missing') return failure(member, 'claim-member-missing', `${member} is not in the claim archive`);
     if (result.status === 'unsafe') return failure(member, 'claim-member-unsafe', `${member}: ${result.reason}`);
     return { bytes: result.bytes };
@@ -320,21 +321,26 @@ async function readClaimMembers(root) {
   if (report === null) return failure(codeReview.REPORT_FILE, 'claim-member-unparseable', `${codeReview.REPORT_FILE} is not valid UTF-8`);
   if (report.trim() === '') return failure(codeReview.REPORT_FILE, 'claim-member-unparseable', `${codeReview.REPORT_FILE} is empty`);
 
-  const pocMember = await read(codeReview.POC_PATCH_FILE);
+  // A patch over the listing's limit is not read into memory (an archive may inflate to 256 MiB): only
+  // its size is kept, and gate 8 settles it, after the gates that come first (review 2026-12-02).
+  const pocMember = await read(codeReview.POC_PATCH_FILE, { maxBytes: patchLimit });
   if (pocMember.failure) return pocMember;
-  if (!looksLikePatch(pocMember.bytes)) {
+  if (pocMember.oversize === undefined && !looksLikePatch(pocMember.bytes)) {
     return failure(codeReview.POC_PATCH_FILE, 'claim-member-unparseable',
       `${codeReview.POC_PATCH_FILE} is not a patch (no "diff --git" header and no unified-diff hunk)`);
   }
 
   // optional, and never gated: checked and reported by the runner (§20, decision 14)
-  const fixMember = await readMember(root, codeReview.FIX_PATCH_FILE);
+  // (one over the listing's patch limit is not read at all, and is ignored: informational)
+  const fixMember = await readMember(root, codeReview.FIX_PATCH_FILE, { maxBytes: patchLimit });
   const warnings = fixMember.status === 'unsafe' ? ['FIX_PATCH_UNSAFE_IGNORED'] : [];
   return {
     finding: finding.value,
     report,
-    pocPatch: pocMember.bytes,
+    pocPatch: pocMember.oversize === undefined ? pocMember.bytes : null,
+    pocPatchBytes: pocMember.oversize === undefined ? pocMember.bytes.length : pocMember.oversize,
     fixPatch: fixMember.status === 'ok' ? fixMember.bytes : null,
+    fixOverLimit: fixMember.status === 'oversize',
     warnings
   };
 }
@@ -396,7 +402,7 @@ async function runFrontGates(input) {
   if (malformedClaim) {
     return invalid({ gate: 'claim-archive', check: malformedClaim.check, reason: malformedClaim.reason });
   }
-  const members = await readClaimMembers(extractedPaths[claimCid]);
+  const members = await readClaimMembers(extractedPaths[claimCid], maxPatchBytes(listing.spec));
   if (members.failure) return invalid({ gate: 'claim-archive', ...members.failure });
 
   // 6. disclosure
@@ -442,15 +448,15 @@ async function runFrontGates(input) {
   // 8. The runner settles a patch over the limit as INVALID at its applies gate, but one
   // past its request limit would never reach that gate: every arbiter would abstain.
   const patchLimit = maxPatchBytes(listing.spec);
-  if (members.pocPatch.length > patchLimit) {
+  if (members.pocPatchBytes > patchLimit) {
     return invalid({
       gate: 'applies',
       check: 'PATCH_TOO_LARGE',
-      reason: `${codeReview.POC_PATCH_FILE} is ${members.pocPatch.length} bytes; the listing allows ${patchLimit} (maxPatchBytes)`
+      reason: `${codeReview.POC_PATCH_FILE} is ${members.pocPatchBytes} bytes; the listing allows ${patchLimit} (maxPatchBytes)`
     });
   }
   // fix.patch is informational (§20, decision 14): one over the limit is ignored, as an unsafe one is.
-  const fixOverLimit = members.fixPatch !== null && members.fixPatch.length > patchLimit;
+  const fixOverLimit = members.fixOverLimit;
 
   return {
     context: {

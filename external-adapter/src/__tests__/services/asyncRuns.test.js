@@ -1,7 +1,7 @@
 // Review 2026-12-01: a Chainlink direct-request job handles one request at a time, so with a
 // synchronous bridge call a reveal waited behind any commit evaluation of the same job. Commits are
 // now answered "pending" and the run resumed when the evaluation is done (services/asyncRuns.js).
-const { createAsyncRuns, resumeUrl, maxConcurrentFromEnv, maxQueueWaitFromEnv, maxQueuedFromEnv } = require('../../services/asyncRuns');
+const { createAsyncRuns, resumeUrl, maxConcurrentFromEnv, maxQueueWaitFromEnv, maxQueuedFromEnv, maxEvaluationFromEnv } = require('../../services/asyncRuns');
 
 const TASK = '0b7f6d0c-9d1e-4a55-9c3e-3a6f3b0c1d2e';
 const URL_OK = `http://localhost:6688/v2/resume/${TASK}`;
@@ -164,6 +164,36 @@ describe('a deferred commit', () => {
     gone.runs.defer(commit()); await settle(); await settle();
     expect(gone.fetchImpl).toHaveBeenCalledTimes(1);
     expect(gone.runs.stats()).toMatchObject({ resumed: 0, resumeFailed: 1 });
+  });
+
+  // Review 2026-12-02: an evaluation had no deadline. A manifest that kept the adapter fetching held
+  // its slot for hours, and ten such requests stopped every commit on the node.
+  it('an evaluation that has not answered by its deadline is given up: the run is resumed with an error and the slot is freed', async () => {
+    let clock = 1_000_000;
+    const seen = []; const releases = [];
+    const { runs, patches } = harness({ maxConcurrent: 1, maxEvaluationMs: 40, now: () => clock,
+      evaluate: (body, options) => new Promise((r) => {
+        seen.push([body.id, options.deadlineAt]);
+        if (body.id === 'stuck') releases.push(() => r({ statusCode: 200, data: body.id }));
+        else r({ statusCode: 200, data: body.id });
+      }) });
+    runs.defer(commit({ id: 'stuck' }));
+    runs.defer(commit({ id: 'next' }));
+    expect(seen).toEqual([['stuck', 1_000_040]]);                             // told its deadline: arrival + the limit
+    await new Promise((r) => setTimeout(r, 120)); await settle();
+    expect(patches[0].body).toEqual({ error: 'The evaluation took too long' });
+    expect(seen.map((s) => s[0])).toEqual(['stuck', 'next']);                 // the slot went to the next request
+    expect(patches[1].body).toEqual({ value: { statusCode: 200, data: 'next' } });
+    expect(runs.stats()).toMatchObject({ running: 0, resumed: 2, timedOut: 1, maxEvaluationMs: 40 });
+    releases[0](); await settle();                                            // the late answer is dropped
+    expect(patches).toHaveLength(2);
+  });
+
+  it('EA_MAX_EVALUATION_MS: 900 s by default, 0 for no limit', () => {
+    expect(maxEvaluationFromEnv({})).toBe(900_000);
+    expect(maxEvaluationFromEnv({ EA_MAX_EVALUATION_MS: '0' })).toBe(0);
+    expect(maxEvaluationFromEnv({ EA_MAX_EVALUATION_MS: '120000' })).toBe(120_000);
+    expect(maxEvaluationFromEnv({ EA_MAX_EVALUATION_MS: 'never' })).toBe(900_000);
   });
 });
 

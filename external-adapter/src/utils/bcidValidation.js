@@ -75,15 +75,26 @@ const CONFORMING_MANIFEST_EXAMPLE = {
  * primary (requester) archive is never classified here, so today it is always
  * 'bCID', but the field exists so callers never have to guess.
  */
+// A reason quotes the archive (a manifest's name, a file name, the validator's message), and the
+// archive's author chooses how long those are: a 40 MiB "name" made an 84 MB justification, which
+// no arbiter could pin inside the reveal window (review 2026-12-02). So what is kept is bounded here,
+// once, for the justification, the commit record and the log alike.
+const MAX_REASON = 600;
+const MAX_QUOTED_NAME = 200;
+
+function clip(text, max) {
+  return text.length > max ? `${text.slice(0, max)}… (${text.length - max} more characters)` : text;
+}
+
 class MalformedArchiveError extends Error {
   constructor({ cid, archiveRole = 'bCID', expectedName, check, reason, manifest = null }) {
-    super(`Malformed ${archiveRole} archive ${cid} (${check}): ${reason}`);
+    super(`Malformed ${archiveRole} archive ${cid} (${check}): ${clip(String(reason), MAX_REASON)}`);
     this.name = 'MalformedArchiveError';
     this.archiveRole = archiveRole;
     this.cid = cid;
-    this.expectedName = expectedName;
+    this.expectedName = typeof expectedName === 'string' ? clip(expectedName, MAX_QUOTED_NAME) : expectedName;
     this.check = check;
-    this.reason = reason;
+    this.reason = clip(String(reason), MAX_REASON);
     this.manifest = manifest; // parsed manifest.json when one could be read, else null
   }
 }
@@ -395,7 +406,7 @@ function submissionOverAttachmentLimits({ requesterAttachments, bCIDManifests, c
 }
 
 function truncate(text, max = 1500) {
-  return text.length > max ? `${text.slice(0, max)}… (${text.length - max} more characters)` : text;
+  return clip(text, max);
 }
 
 /**

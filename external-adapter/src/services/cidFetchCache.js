@@ -218,7 +218,18 @@ function installCidFetchCache(ipfsClient, options = {}) {
   if (ipfsClient && typeof ipfsClient.fetchFromIPFS === 'function') {
     // each fetch keeps trying for a while before it fails (services/persistentFetch.js)
     const raw = persistentFetch(ipfsClient.fetchFromIPFS.bind(ipfsClient), { persistMs: options.persistMs, logger: options.logger });
-    ipfsClient.fetchFromIPFS = (cid) => cache.fetch(cid, raw);
+    ipfsClient.fetchFromIPFS = (cid) => {
+      // An evaluation given up at its deadline (services/asyncRuns.js) still runs: it cannot be
+      // interrupted, but it starts no further download.
+      const store = requestContext.getStore();
+      if (store && Number.isFinite(store.deadlineAt) && Date.now() >= store.deadlineAt) {
+        const error = new Error('the evaluation is past its deadline: no further IPFS fetch is started');
+        error.code = 'EVALUATION_DEADLINE';
+        error.deterministic = true;      // final for persistentFetch: not retried
+        return Promise.reject(error);
+      }
+      return cache.fetch(cid, raw);
+    };
     installed.set(ipfsClient, cache);
   }
   return cache;

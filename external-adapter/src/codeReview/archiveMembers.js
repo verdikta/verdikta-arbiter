@@ -29,9 +29,12 @@ function nameProblem(name) {
 /**
  * @param {string} root - the extracted archive directory
  * @param {string} name - the member's name inside it
- * @returns {Promise<{ status: 'ok', bytes: Buffer } | { status: 'missing' } | { status: 'unsafe', reason: string }>}
+ * @param {object} [options]
+ * @param {number} [options.maxBytes] - a member larger than this is not read: status 'oversize'
+ * @returns {Promise<{ status: 'ok', bytes: Buffer } | { status: 'missing' } | { status: 'unsafe', reason: string }
+ *   | { status: 'oversize', size: number }>}
  */
-async function readMember(root, name) {
+async function readMember(root, name, { maxBytes } = {}) {
   const problem = nameProblem(name);
   if (problem) return { status: 'unsafe', reason: `the name ${problem}` };
 
@@ -50,6 +53,7 @@ async function readMember(root, name) {
   }
   const stat = await fs.promises.stat(real);
   if (!stat.isFile()) return { status: 'unsafe', reason: 'the name is not a regular file' };
+  if (Number.isFinite(maxBytes) && stat.size > maxBytes) return { status: 'oversize', size: stat.size };
   return { status: 'ok', bytes: await fs.promises.readFile(real) };
 }
 
@@ -74,13 +78,26 @@ function utf8(bytes) {
  */
 function looksLikePatch(bytes) {
   if (!bytes || bytes.length === 0 || bytes.includes(0)) return false;
-  const lines = bytes.toString('latin1').split('\n').map((line) => line.replace(/\r$/, ''));
-  for (let i = 0; i < lines.length; i += 1) {
-    if (/^diff --git \S+ \S+/.test(lines[i])) return true;
-    if (lines[i].startsWith('--- ') && i + 2 < lines.length
-        && lines[i + 1].startsWith('+++ ') && lines[i + 2].startsWith('@@ ')) {
-      return true;
-    }
+  // Scanned in place: turning the whole member into a string and splitting it into lines cost
+  // several times its size in heap, and a member of newlines aborted the process (review 2026-12-02).
+  const NL = 0x0a;
+  const atLineStart = (at) => at === 0 || bytes[at - 1] === NL;
+  /** The line starting at `at`, without its line end; at most `max` bytes of it are read. */
+  const line = (at, max = 8192) => {
+    const newline = bytes.indexOf(NL, at);
+    let end = newline === -1 ? bytes.length : newline;
+    if (end > at && bytes[end - 1] === 0x0d) end -= 1;
+    return { text: bytes.toString('latin1', at, Math.min(end, at + max)), next: newline === -1 ? -1 : newline + 1 };
+  };
+  for (let at = bytes.indexOf('diff --git '); at !== -1; at = bytes.indexOf('diff --git ', at + 1)) {
+    if (atLineStart(at) && /^diff --git \S+ \S/.test(line(at).text)) return true;
+  }
+  for (let at = bytes.indexOf('--- '); at !== -1; at = bytes.indexOf('--- ', at + 1)) {
+    if (!atLineStart(at)) continue;
+    const second = line(at).next;
+    if (second === -1 || !line(second, 4).text.startsWith('+++ ')) continue;
+    const third = line(second).next;
+    if (third !== -1 && line(third, 3).text.startsWith('@@ ')) return true;
   }
   return false;
 }

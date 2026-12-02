@@ -567,7 +567,8 @@ const evaluate = async (request, options = {}) => {
  * run tag. The fetch cache is exposed for /version and tests.
  */
 const evaluateHandler = (request, options) =>
-  runWithRequestContext({ runTag: `[EA ${request && request.id}]` }, () => evaluate(request, options));
+  runWithRequestContext({ runTag: `[EA ${request && request.id}]`, deadlineAt: options && options.deadlineAt },
+    () => evaluate(request, options));
 evaluateHandler.fetchCache = fetchCache;
 evaluateHandler.logger = logger;
 
@@ -588,7 +589,7 @@ async function handleMode1Commit(result, scope, runTag) {
 
   logger.info(`EA commit → hash=${hashHex}`);
   await commitStore.save(hashHex, {
-    result,
+    result: boundResult(result),     // the scores are kept as they are: the hash above is over them
     salt: saltHex,
     aggId: scope.aggId,
     scope,
@@ -761,8 +762,57 @@ function startJustificationUpload(hashHex, entry, runTag) {
  * @param {string} tempDir - Temporary directory path
  * @returns {string} The CID of the uploaded justification
  */
-/** The justification document of a result, as the bytes that are pinned. */
+/**
+ * The largest justification document this adapter pins, in bytes. Under one IPFS chunk (262,144
+ * bytes, utils/localCid.js), so its CID can always be computed here and a reveal never has to wait
+ * for the upload; and small enough that a commit record (services/commitStore.js keeps them all in
+ * memory for three days) cannot grow with what a requester or a hunter sent (review 2026-12-02).
+ */
+const MAX_JUSTIFICATION_BYTES = 200_000;
+const SHORTENED = 'This justification was shortened by the arbiter: the full document was over its size limit.';
+
+function clipText(value, max) {
+  const text = typeof value === 'string' ? value : (value === undefined || value === null ? '' : JSON.stringify(value));
+  return text.length > max ? `${text.slice(0, max)}… (${text.length - max} more characters)` : text;
+}
+
+/**
+ * The result, cut down until its justification document fits MAX_JUSTIFICATION_BYTES. The scores'
+ * numbers are never touched (the commitment is over them); what goes is, in order, the per-model
+ * results, then the metadata and the length of the texts and outcome names. A result that still does
+ * not fit (thousands of outcomes) is refused: no commit is made for it.
+ */
+function boundResult(result) {
+  if (!result || typeof result !== 'object') return result;
+  const fits = (candidate) => Buffer.byteLength(justificationDocument(candidate), 'utf8') <= MAX_JUSTIFICATION_BYTES;
+  if (fits(result)) return result;
+  const stages = [
+    () => { const { model_results, ...rest } = result; return { ...rest, justification: clipText(result.justification, 20000), warnings: [SHORTENED] }; },
+    () => {
+      const scores = Array.isArray(result.scores)
+        ? result.scores.map((s) => (s && typeof s === 'object' ? { ...s, outcome: clipText(s.outcome, 100) } : s))
+        : result.scores;
+      const bounded = { scores, justification: clipText(result.justification, 2000), warnings: [SHORTENED] };
+      if (result.metadata && typeof result.metadata.verdict_source === 'string') {
+        bounded.metadata = { verdict_source: clipText(result.metadata.verdict_source, 100) };
+      }
+      if (result.error) bounded.error = clipText(result.error, 500);
+      return bounded;
+    }
+  ];
+  for (const stage of stages) {
+    const candidate = stage();
+    if (fits(candidate)) return candidate;
+  }
+  throw requestError('The result is too large to justify (too many outcomes)', 400);
+}
+
+/** The justification document of a result, as the bytes that are pinned (never over the size limit). */
 function buildJustificationJson(result) {
+  return justificationDocument(boundResult(result));
+}
+
+function justificationDocument(result) {
   // Build justification content with backward compatibility
   const justificationContent = {
     scores: result.scores || [{outcome: 'default', score: 0}],
@@ -877,4 +927,6 @@ module.exports = evaluateHandler;
 module.exports.commitmentHash = commitmentHash;
 // for tests: whether a locally computed justification CID is trusted yet, and the uploads in flight
 module.exports._localCidCalibration = localCidCalibration;
+module.exports._boundResult = boundResult;
+module.exports.MAX_JUSTIFICATION_BYTES = MAX_JUSTIFICATION_BYTES;
 module.exports._justificationUploads = justificationUploads;

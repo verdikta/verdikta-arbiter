@@ -93,6 +93,10 @@ AI_TIMEOUT=300000              # Request timeout when calling the AI Node (ms)
 # How many commits may wait for a slot (default 3 x EA_MAX_CONCURRENT_EVALUATIONS); past that a
 # commit is refused at once.
 # EA_MAX_QUEUED_EVALUATIONS=30
+# An evaluation that has not answered this long after its request arrived is given up: its run fails
+# (no commit for that seat) and its slot is freed. The longest honest one is a code review, 780 s.
+# 0 = no limit.
+# EA_MAX_EVALUATION_MS=900000
 # Where the adapter reaches its Chainlink node to resume a run, when that is not the address the
 # node gives for itself (BridgeResponseURL, http://localhost:6688 in the installer's config).
 # EA_CHAINLINK_URL=
