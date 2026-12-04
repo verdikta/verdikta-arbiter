@@ -253,7 +253,11 @@ cat > "$CHAINLINK_DIR/.api" << EOL
 $API_EMAIL
 $API_PASSWORD
 EOL
-chmod 644 "$CHAINLINK_DIR/.api"
+# The container runs unprivileged (uid 1497) and reads this file through
+# `chainlink admin login --file`; the previous chmod 644 let every local user
+# read the admin password (#15). The helper hands the file to the container's
+# uid instead of a blanket 600 that would lock the node out.
+bash "$UTIL_DIR/secure-chainlink-credentials.sh" "$CHAINLINK_DIR/.api" "$CHAINLINK_DIR/.password"
 
 echo -e "${GREEN}API credentials created.${NC}"
 
