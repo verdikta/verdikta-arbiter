@@ -253,7 +253,7 @@ cat > "$CHAINLINK_DIR/.api" << EOL
 $API_EMAIL
 $API_PASSWORD
 EOL
-chmod 644 "$CHAINLINK_DIR/.api"
+chmod 600 "$CHAINLINK_DIR/.api"
 
 echo -e "${GREEN}API credentials created.${NC}"
 
