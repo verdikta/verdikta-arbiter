@@ -109,9 +109,9 @@ event FulfillAIEvaluation(bytes32 indexed aggRequestId, uint256[] aggregated, st
 
 `BadJury` unless K >= M >= N >= P >= 1, N <= 40, P >= 2 unless N == 1, K <= `maxJury()` (default 50)
 and K <= the keeper's `shortlistSize()` (60), and `tPlus()` (155 s) < timeout <= `maxTimeout()`
-(3,600 s) and <= one day (86,400 s, `AggregatorLib.MAX_TIMEOUT`, whatever `maxTimeout()` says). The aggregator has no `K()`/`M()`/`N()`/`P()`/`responseTimeoutSeconds()`: the jury is the
-request's. Class presets (Small 6/5/4/3/300 s, Medium 8/5/4/3/300, Large 21/16/13/10/300, Jumbo
-50/38/27/17/600 with beacons) are app-level, not protocol constants.
+(3,600 s), timeout >= 900 s (`AggregatorLib.MIN_TIMEOUT`) and <= one day (86,400 s, `AggregatorLib.MAX_TIMEOUT`, whatever `maxTimeout()` says). The aggregator has no `K()`/`M()`/`N()`/`P()`/`responseTimeoutSeconds()`: the jury is the
+request's. Class presets (Small 6/5/4/3/900 s, Medium 8/5/4/3/900, Large 21/16/13/10/900, Jumbo
+50/38/27/17/900 with beacons) are app-level, not protocol constants.
 
 `likelihoods` are on the arbiters' 0..1,000,000 scale (an n-outcome answer sums to 1,000,000; a
 one-number answer is a single score); the rich JSON (scores + justification text) lives at

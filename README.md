@@ -236,8 +236,8 @@ interface IReputationAggregator {
         external view returns (uint256);         // the exact escrow for that jury
 }
 
-// Example: a Small jury (K 6, M 5, N 4, P 3, 300 s), no floor, no beacons.
-IReputationAggregator.Jury memory j = IReputationAggregator.Jury(6, 5, 4, 3, 300);
+// Example: a Small jury (K 6, M 5, N 4, P 3, 900 s), no floor, no beacons.
+IReputationAggregator.Jury memory j = IReputationAggregator.Jury(6, 5, 4, 3, 900);
 bytes32 id = aggregator.requestAIEvaluationWithApproval{ value: aggregator.maxTotalFee(15e13, 0, false, 6, 3) }(
     cids, "", 500, 15e13, 0, 8e9, 5, 128, false, j
 );
