@@ -389,9 +389,6 @@ async function runFrontGates(input) {
     : null;
 
   // 5–7: from here on a failure is the claim's
-  const claimBytes = archiveData[claimCid];
-  const archiveSha256 = sha256Hex0x(claimBytes);
-  logger.info(`${runTag} code-review claim ${claimCid} archiveSha256=${archiveSha256}`);
   const invalid = (failure) => {
     logger.warn(`${runTag} code-review claim ${claimCid}: gate ${failure.gate} failed (${failure.check}) → ${listing.outcomes[0]}`);
     return { verdict: buildCodeReviewInvalidVerdict(listing.outcomes, { ...failure, bcid: claimCid }) };
@@ -402,6 +399,11 @@ async function runFrontGates(input) {
   if (malformedClaim) {
     return invalid({ gate: 'claim-archive', check: malformedClaim.check, reason: malformedClaim.reason });
   }
+  // Hashed only now: a claim the triage found malformed may have no bytes at all (an archive its
+  // own CID proves is over the size limit is never downloaded), and it is INVALID, not an error.
+  const claimBytes = archiveData[claimCid];
+  const archiveSha256 = sha256Hex0x(claimBytes);
+  logger.info(`${runTag} code-review claim ${claimCid} archiveSha256=${archiveSha256}`);
   const members = await readClaimMembers(extractedPaths[claimCid], maxPatchBytes(listing.spec));
   if (members.failure) return invalid({ gate: 'claim-archive', ...members.failure });
 

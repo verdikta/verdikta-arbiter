@@ -549,6 +549,19 @@ describe('code review: claim-archive member check (deterministic INVALID naming 
     await expectInvalidCommit(s, { gate: 'claim-archive', check: 'archive-not-a-zip' });
   });
 
+  it('a claim archive its own CID proves is over the download cap settles INVALID: there are no bytes to hash', async () => {
+    const s = scenario();
+    mockState.client.archiveService.getArchive.mockImplementation(async (c) => {
+      if (c === s.cids.claim) {
+        throw Object.assign(new Error('Failed to fetch from IPFS: file too large'), { code: 'IPFS_TOO_LARGE', proven: true, declaredSize: 99999999 });
+      }
+      if (!archives[c]) throw new Error('Unable to fetch archive from IPFS.');
+      return archives[c];
+    });
+    const justification = await expectInvalidCommit(s, { gate: 'claim-archive' });
+    expect(justification.justification).toContain('99999999 bytes');
+  });
+
   it('a claim archive without a manifest primary settles INVALID', async () => {
     const s = scenario({ claim: { files: { 'manifest.json': { version: '1.0', files: ['report.md'] } } } });
     await expectInvalidCommit(s, { gate: 'claim-archive', check: 'manifest-primary-missing' });
