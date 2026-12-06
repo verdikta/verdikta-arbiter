@@ -62,7 +62,18 @@ describe('declines after a failed fetch', () => {
   it('content the gateways did not find is declined as unreachable, with the blame of its CID', () => {
     expect(declineFor(markFetchFailure(wrapped('HTTP error! status: 404'), 0), {})).toEqual([BLAME.QUESTION, MODE.UNREACHABLE]);
     expect(declineFor(markFetchFailure(wrapped('HTTP error! status: 404'), 1), {})).toEqual([BLAME.SUBMISSION, MODE.UNREACHABLE]);
-    expect(declineFor(markFetchFailure(wrapped('IPFS fetch timeout'), 1), {})).toEqual([BLAME.SUBMISSION, MODE.UNREACHABLE]);
+    expect(declineFor(markFetchFailure(wrapped('HTTP error! status: 410'), 1), {})).toEqual([BLAME.SUBMISSION, MODE.UNREACHABLE]);
+  });
+
+  it('a timeout, a failed connection or an unverifiable body is not evidence that the content is absent: nobody is blamed', () => {
+    for (const m of ['IPFS fetch timeout', 'The operation was aborted', 'This operation was aborted', 'request to https://ipfs.io/ipfs/QmX failed, reason: connect ECONNREFUSED',
+      'socket hang up', 'getaddrinfo EAI_AGAIN gateway.pinata.cloud', 'IPFS fetch budget exhausted', 'IPFS fetch failed', 'Empty response received',
+      'gateway did not serve a verifiable form (content-type text/html)', 'Unable to fetch archive from IPFS.']) {
+      expect(declineFor(markFetchFailure(wrapped(m), 1), {})).toBeNull();
+      expect(declineFor(markFetchFailure(wrapped(m), 0), {})).toBeNull();
+    }
+    // a 404 from one gateway beside a failing one is not a finding either
+    expect(declineFor(markFetchFailure(wrapped('HTTP error! status: 503', { cause: new Error('HTTP error! status: 404') }), 1), {})).toBeNull();
   });
 
   it('gateways that rate-limit or fail say nothing about the content: the run stays errored, nobody is blamed', () => {
@@ -75,7 +86,10 @@ describe('declines after a failed fetch', () => {
     expect(isGatewayTrouble(wrapped('archive has 5 files'))).toBe(false);
   });
 
-  it('too large is still declined as too large, whatever else went wrong', () => {
-    expect(declineFor(markFetchFailure(wrapped('HTTP error! status: 503', { code: 'IPFS_TOO_LARGE' }), 1), {})).toEqual([BLAME.SUBMISSION, MODE.TOO_LARGE]);
+  it('a size the CID proves is declined as too large, whatever else went wrong; a download that merely passed the cap is not', () => {
+    expect(declineFor(markFetchFailure(wrapped('HTTP error! status: 503', { code: 'IPFS_TOO_LARGE', proven: true }), 0), {})).toEqual([BLAME.QUESTION, MODE.TOO_LARGE]);
+    expect(declineFor(markFetchFailure(wrapped('HTTP error! status: 503', { code: 'IPFS_TOO_LARGE', proven: true }), 1), {})).toEqual([BLAME.SUBMISSION, MODE.TOO_LARGE]);
+    expect(declineFor(markFetchFailure(wrapped('file too large', { code: 'IPFS_TOO_LARGE' }), 1), {})).toBeNull();
+    expect(declineFor(markFetchFailure(wrapped('file too large', { code: 'IPFS_TOO_LARGE' }), 0), {})).toBeNull();
   });
 });

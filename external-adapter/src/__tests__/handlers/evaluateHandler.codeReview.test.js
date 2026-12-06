@@ -104,7 +104,8 @@ beforeEach(() => {
 
   const { archiveService, ipfsClient, logger } = mockState.client;
   archiveService.getArchive.mockImplementation(async (c) => {
-    if (!archives[c]) throw new Error('Unable to fetch archive from IPFS.');
+    // as @verdikta/common 1.10 reports content a gateway says it does not have
+    if (!archives[c]) throw Object.assign(new Error('Unable to fetch archive from IPFS.'), { cause: new Error('Failed to fetch from IPFS after 3 attempts across 3 gateways: HTTP error! status: 404') });
     return archives[c];
   });
   ipfsClient.uploadToIPFS.mockImplementation(async (filePath) => {

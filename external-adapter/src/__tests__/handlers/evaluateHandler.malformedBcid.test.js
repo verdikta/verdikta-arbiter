@@ -62,7 +62,8 @@ beforeEach(() => {
   uploaded = [];
   const { archiveService, ipfsClient } = mockState.client;
   archiveService.getArchive.mockImplementation(async (c) => {
-    if (!ARCHIVES[c]) throw new Error('Unable to fetch archive from IPFS.');
+    // as @verdikta/common 1.10 reports content a gateway says it does not have
+    if (!ARCHIVES[c]) throw Object.assign(new Error('Unable to fetch archive from IPFS.'), { cause: new Error('Failed to fetch from IPFS after 3 attempts across 3 gateways: HTTP error! status: 404') });
     return fixture(ARCHIVES[c]);
   });
   ipfsClient.uploadToIPFS.mockImplementation(async (filePath) => {
@@ -185,7 +186,7 @@ describe('evaluateHandler — malformed bCID (submitted-work) archives', () => {
     it.each([
       ['mode 0', ''],
       ['mode 1', '1:']
-    ])('%s: IPFS fetch failure on the bCID → never a verdict: no AI call, no upload, no commitment (a commit run declines)', async (_label, prefix) => {
+    ])('%s: IPFS fetch failure on the bCID → never a verdict: no AI call, no upload, no commitment, and no decline (a rate limit says nothing about the work)', async (_label, prefix) => {
       const { archiveService } = mockState.client;
       archiveService.getArchive.mockImplementation(async (c) => {
         if (c === NOT_JSON) {
@@ -197,12 +198,7 @@ describe('evaluateHandler — malformed bCID (submitted-work) archives', () => {
       });
 
       const res = await evaluateHandler(request(`${prefix}${PRIMARY},${NOT_JSON}`));
-      if (prefix === '1:') {
-        // a decline (utils/decline.js): two values and an empty CID, which no commitment has
-        expect(res.status).toBe('success');
-        expect(res.data.aggregatedScore).toEqual([2, 1]);
-        expect(res.data.justificationCid).toBe('');
-      } else {
+      {
         expect(res.statusCode).toBe(500);
         expect(res.status).toBe('errored');
         expect(res.error).toBe('Unable to fetch archive from IPFS.');
@@ -271,12 +267,39 @@ describe('evaluateHandler — malformed bCID (submitted-work) archives', () => {
         expect((await evaluateHandler(request(`1:${MISSING}`))).data.aggregatedScore).toEqual([1, 1]);   // single-CID flow
       });
 
-      it('over the download cap (not proven from the root block) → mode 2', async () => {
+      it('a download that passed the cap, with no proof from the CID, declines nothing: the run is errored', async () => {
         mockState.client.archiveService.getArchive.mockImplementation(async (c) => {
           if (c === MISSING) throw Object.assign(new Error('download passed the cap'), { code: 'IPFS_TOO_LARGE' });
           return fixture(ARCHIVES[c]);
         });
-        expect((await evaluateHandler(request(`1:${PRIMARY},${MISSING}`))).data.aggregatedScore).toEqual([2, 2]);
+        const res = await evaluateHandler(request(`1:${PRIMARY},${MISSING}`));
+        expect(res.status).toBe('errored');
+        expect(res.data.aggregatedScore).toEqual([0]);
+      });
+
+      it('a question the CID proves is over the cap → [1, 2]', async () => {
+        mockState.client.archiveService.getArchive.mockImplementation(async (c) => {
+          if (c === MISSING) throw Object.assign(new Error('Unable to fetch archive from IPFS.'), { code: 'IPFS_TOO_LARGE', proven: true, declaredSize: 99999999 });
+          return fixture(ARCHIVES[c]);
+        });
+        expect((await evaluateHandler(request(`1:${MISSING},${CONFORMING}`))).data.aggregatedScore).toEqual([1, 2]);
+      });
+
+      it.each([
+        ['a timeout', () => Object.assign(new Error('Unable to fetch archive from IPFS.'), { cause: new Error('Failed to fetch from IPFS after 3 attempts across 3 gateways: This operation was aborted') })],
+        ['a refused connection', () => Object.assign(new Error('Unable to fetch archive from IPFS.'), { cause: new Error('Failed to fetch from IPFS after 3 attempts across 3 gateways: connect ECONNREFUSED 127.0.0.1:1') })],
+        ['a gateway error', () => Object.assign(new Error('Unable to fetch archive from IPFS.'), { cause: new Error('Failed to fetch from IPFS after 3 attempts across 3 gateways: HTTP error! status: 504') })],
+        ['the bare error of @verdikta/common 1.9, which says nothing of the cause', () => new Error('Unable to fetch archive from IPFS.')]
+      ])('%s on the submitted work blames nobody: errored, no decline, no commitment', async (_label, make) => {
+        mockState.client.archiveService.getArchive.mockImplementation(async (c) => {
+          if (c === MISSING) throw make();
+          return fixture(ARCHIVES[c]);
+        });
+        const res = await evaluateHandler(request(`1:${PRIMARY},${MISSING}`));
+        expect(res.status).toBe('errored');
+        expect(res.data.aggregatedScore).toEqual([0]);
+        expect(res.data.justificationCid).toBeUndefined();
+        expect(aiClient.evaluate).not.toHaveBeenCalled();
       });
 
       it('only a commit run declines: mode 0 stays errored, and EA_DECLINE=0 turns declines off', async () => {

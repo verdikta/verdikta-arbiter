@@ -27,9 +27,20 @@ const BLAME = Object.freeze({
 });
 
 const MODE = Object.freeze({
-  UNREACHABLE: 1, // the archive was not found on IPFS, after the adapter kept trying (60 s by default)
-  TOO_LARGE: 2    // the download passed the IPFS byte cap (not proven from the root block)
+  UNREACHABLE: 1, // a gateway answered that the content is not there (404, 410), after the adapter kept trying (60 s by default)
+  TOO_LARGE: 2    // the CID's own root block declares a file over the IPFS byte cap (proven)
 });
+// Until 2026-12-06 mode 1 was every fetch failure that was not a 429 or 5xx, timeouts and refused
+// connections included, and mode 2 any download over the cap. A decline that blames the submission
+// costs a hunter the round's unspent prepay and the submission itself, and arbiters share their
+// default gateways: one outage could reach the half-of-K quorum with nobody at fault. So a decline
+// now needs evidence about the CONTENT: a gateway saying it is absent, or the CID proving its size.
+// A timeout, a refused or reset connection, a body that could not be verified, a download that
+// merely passed the cap: none of these says the content is absent or too large. The run stays
+// errored, the round may fail for want of commits, and the hunter may run it again. The price is
+// that content which is truly absent usually shows as a timeout or a 504 on IPFS and is then not
+// declined: it costs the round its base fees and is not held against the submission. The numbers
+// keep their meaning (narrower), so an arbiter on the older rule only declines more often.
 
 const { isGatewayTrouble } = require('../services/persistentFetch');
 
@@ -45,9 +56,19 @@ function markFetchFailure(error, index) {
   return error;
 }
 
-function isTooLarge(error) {
-  for (let e = error, depth = 0; e && depth < 3; e = e.cause, depth++) {
-    if (e.code === 'IPFS_TOO_LARGE') return true;
+/** Proven by the CID itself (@verdikta/common sets `proven` only from a verified root block). */
+function isProvenTooLarge(error) {
+  for (let e = error, depth = 0; e && depth < 4; e = e.cause, depth++) {
+    if (e.code === 'IPFS_TOO_LARGE' && e.proven === true) return true;
+  }
+  return false;
+}
+
+/** Did a gateway answer that the content is not there? */
+function isNotFound(error) {
+  for (let e = error, depth = 0; e && depth < 4; e = e.cause, depth++) {
+    const m = typeof e.message === 'string' ? e.message : '';
+    if (/status:? ?(404|410)\b/i.test(m)) return true;
   }
   return false;
 }
@@ -63,13 +84,14 @@ function declineFor(error, env = process.env) {
   // CID 0 is the question and CID 1 the submitted work. Later CIDs are other material (a
   // stake-attestation claim's prior findings): nobody in the round is to blame for those.
   const blame = index === 0 ? BLAME.QUESTION : index === 1 ? BLAME.SUBMISSION : BLAME.NONE;
-  if (isTooLarge(error)) return [blame, MODE.TOO_LARGE];
+  if (isProvenTooLarge(error)) return [blame, MODE.TOO_LARGE];
   // Gateways that are rate-limiting or failing (429, 5xx) say nothing about the content: it may be
   // there. That is this arbiter's side of the wire, a provider outage, so the run stays errored
-  // (the rule above) and nobody is blamed. "Unreachable" is for content the gateways looked for
-  // and did not find, after the adapter kept trying (services/persistentFetch.js).
+  // (the rule above) and nobody is blamed, whatever another gateway said.
   if (isGatewayTrouble(error)) return null;
-  return [blame, MODE.UNREACHABLE];
+  // "Unreachable" is for content a gateway looked for and said it does not have, after the
+  // adapter kept trying (services/persistentFetch.js). Anything else is not evidence (above).
+  return isNotFound(error) ? [blame, MODE.UNREACHABLE] : null;
 }
 
 module.exports = { BLAME, MODE, markFetchFailure, declineFor };

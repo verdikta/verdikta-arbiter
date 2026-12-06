@@ -80,7 +80,8 @@ AI_TIMEOUT=300000              # Request timeout when calling the AI Node (ms)
 # in-flight sharing. Counters are on GET /version (ipfsFetchCache).
 # IPFS_FETCH_CACHE_TTL_MS=120000
 # How long a failed IPFS fetch keeps trying (with backoff) before the run fails or declines the
-# round as unreachable. 0 = one attempt. Rate limits and gateway errors (429, 5xx) never decline.
+# round as unreachable. 0 = one attempt. Only a gateway's "not found" (404, 410) declines; rate limits,
+# gateway errors (429, 5xx), timeouts and failed connections never do.
 # EA_FETCH_PERSIST_MS=60000
 # Commits are answered asynchronously when the node's job asks for it (the job's bridge task is
 # async and the node has [WebServer] BridgeResponseURL): the adapter answers "pending", evaluates in
@@ -113,7 +114,7 @@ AI_TIMEOUT=300000              # Request timeout when calling the AI Node (ms)
 # ceilings (panel 5 x NO_COUNTS 2 x ITERATIONS 3 = 30 calls; 40 MiB of evidence).
 # A commit run whose input cannot be fetched answers with a decline, [blame, mode], which the
 # aggregator counts (src/utils/decline.js; blame 1 the question, 2 the submitted work, 0 other
-# material; mode 1 unreachable, 2 too large to download). EA_DECLINE=0 answers nothing, as before.
+# material; mode 1 a gateway says it is not there, 2 the CID proves it is over the download cap). EA_DECLINE=0 answers nothing, as before.
 # EA_DECLINE=1
 # EA_MAX_MODEL_CALLS=30
 # EA_MAX_ITERATIONS=3
