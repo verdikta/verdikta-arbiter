@@ -88,6 +88,37 @@ function massOn(outcomes, index) {
 }
 
 /**
+ * The claim's archive is one of the listing's prior valid findings (the same CID). Deterministic:
+ * the full mass on DUPLICATE, the same words on every arbiter, no sandbox run and no model.
+ * @param {string[]} outcomes - the listing's outcomes (validated: BUG_OUTCOMES)
+ * @param {{ bcid: string }} claim
+ * @returns {{ scores: { outcome: string, score: number }[], justification: string, metadata: object }}
+ */
+function buildCodeReviewPriorDuplicateVerdict(outcomes, { bcid }) {
+  const name = outcomes[DUPLICATE_INDEX];
+  return {
+    scores: massOn(outcomes, DUPLICATE_INDEX),
+    justification: [
+      `Verdict: ${name} (deterministic, not an AI judgement).`,
+      '',
+      `The claim ${bcid} is the same archive as a finding already accepted on this listing: its CID is `
+        + 'among the prior findings sent with the request. The disclosure gate passed, so this is the archive '
+        + `the hunter committed to. Every arbiter checks this before any sandbox run or model call, and the round settles "${name}".`,
+      '',
+      'Gate: priorFinding',
+      'Check: SAME_ARCHIVE_AS_PRIOR'
+    ].join('\n'),
+    metadata: {
+      verdict_source: 'code-review-gate',
+      gate: 'priorFinding',
+      check: 'SAME_ARCHIVE_AS_PRIOR',
+      member: null,
+      claim: bcid
+    }
+  };
+}
+
+/**
  * A verdict the runner's report decides, with no model called (design §10.1,
  * §9.5). The justification is the Execution evidence block and fixed text around
  * codes and counts, so it is a pure function of the report: every arbiter with
@@ -156,4 +187,4 @@ function buildRunnerVerdict(outcomes, settlement, { report, reportSha256 }) {
   };
 }
 
-module.exports = { buildCodeReviewInvalidVerdict, buildRunnerVerdict, GATE_HELP };
+module.exports = { buildCodeReviewInvalidVerdict, buildCodeReviewPriorDuplicateVerdict, buildRunnerVerdict, GATE_HELP };

@@ -98,6 +98,31 @@ function committableScoresProblem(data) {
   return null;
 }
 
+/**
+ * The scores must answer the outcomes that were asked for, one each, in that order: a commit
+ * carries bare numbers, and the consumer reads them by position (a bounty reads FUND at index 1).
+ * In-range numbers in the wrong order, or one too many or too few, would commit a vote that
+ * means something else. Labelled scores that are the requested outcomes in another order are put
+ * back in the requested order; anything else fails this attempt (no commit).
+ * @param {{ scores: { outcome?: unknown, score: number }[] }} data - passed committableScoresProblem
+ * @param {unknown} outcomes - the outcomes sent with the request, or none
+ * @returns {{ problem: string } | { scores: object[] }}
+ */
+function scoresForOutcomes(data, outcomes) {
+  const scores = data.scores;
+  if (!Array.isArray(outcomes) || outcomes.length === 0) return { scores };
+  if (scores.length !== outcomes.length) {
+    return { problem: `AI Node returned ${scores.length} scores for ${outcomes.length} requested outcomes` };
+  }
+  if (new Set(outcomes).size !== outcomes.length) return { problem: 'the requested outcomes are not distinct' };
+  const labels = scores.map((s) => s.outcome);
+  if (labels.every((label, i) => label === outcomes[i])) return { scores };
+  if (new Set(labels).size === labels.length && labels.every((label) => outcomes.includes(label))) {
+    return { scores: outcomes.map((outcome) => scores[labels.indexOf(outcome)]) };
+  }
+  return { problem: 'AI Node returned scores for outcomes other than the ones requested' };
+}
+
 function encodeAttachment(fileData, mimeType) {
   // If fileData is already a string, assume it's properly formatted
   if (typeof fileData === 'string') {
@@ -383,6 +408,12 @@ class AIClient {
             reject(new Error(scoreProblem));
             return;
           }
+          const forOutcomes = scoresForOutcomes(response.data, query.outcomes);
+          if (forOutcomes.problem) {
+            reject(new Error(forOutcomes.problem)); // as above: no retry, no commit
+            return;
+          }
+          response.data.scores = forOutcomes.scores;
           resolve(response.data);
         } catch (error) {
           if (isUnsafeEvidenceError(error) || isWorkBudgetError(error)) {
@@ -461,4 +492,5 @@ class AIClient {
 module.exports = new AIClient();
 module.exports.detectMimeType = detectMimeType;
 module.exports.committableScoresProblem = committableScoresProblem;
+module.exports.scoresForOutcomes = scoresForOutcomes;
 module.exports.assertAttachmentBudget = assertAttachmentBudget;

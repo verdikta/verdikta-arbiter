@@ -314,10 +314,46 @@ describe('code review: request layout and operator switch', () => {
     expectRequesterError(await evaluateHandler(request(s.cid(1))), /CODE_REVIEW_CIDS/);
   });
 
-  it('a CID repeated in the request is a requester error', async () => {
+  it('a CID repeated in the request is a requester error, unless it is the claim among the priors', async () => {
+    const s = scenario({ priors: 2 });
+    const [p0, p1] = s.cids.priors;
+    for (const list of [
+      [s.cids.listing, s.cids.listing],             // the listing as its own claim
+      [s.cids.listing, s.cids.claim, s.cids.listing], // the listing as a prior
+      [s.cids.listing, s.cids.claim, p0, p0],       // a prior twice
+      [s.cids.listing, s.cids.claim, p0, p1, p0]
+    ]) {
+      expectRequesterError(await evaluateHandler(request(`1:${list.join(',')}:${s.addendum}`)), /CODE_REVIEW_CIDS/);
+    }
+  });
+
+  it('a claim that is one of the prior findings, byte for byte, settles DUPLICATE: no sandbox run, no model, the same on every arbiter', async () => {
     const s = scenario({ priors: 1 });
-    const repeated = `1:${s.cids.listing},${s.cids.claim},${s.cids.claim}:${s.addendum}`;
-    expectRequesterError(await evaluateHandler(request(repeated)), /CODE_REVIEW_CIDS/);
+    const DUPLICATE_VECTOR = [0, 1000000, 0, 0, 0, 0];
+    // as the contract sends it: [listing, the claim, its recent valid findings], the claim's own CID among them
+    const cid = `${[s.cids.listing, s.cids.claim, s.cids.priors[0], s.cids.claim].join(',')}:${s.addendum}`;
+    const commit = await evaluateHandler(request(`1:${cid}`));
+    expect(commit.status).toBe('success');
+    expect(commit.data.aggregatedScore).toHaveLength(1);
+    expect(claimRun.runClaim).not.toHaveBeenCalled();
+    expect(aiClient.evaluate).not.toHaveBeenCalled();
+    const [commitment] = commit.data.aggregatedScore;
+    const stored = await commitStore.get(BigInt(commitment).toString(16).padStart(64, '0'));
+    expect(stored.result.scores.map((x) => x.score)).toEqual(DUPLICATE_VECTOR);
+    expect(stored.result.metadata).toMatchObject({ verdict_source: 'code-review-gate', gate: 'priorFinding', check: 'SAME_ARCHIVE_AS_PRIOR' });
+    const reveal = await evaluateHandler(request(`2:${commitment}`, 'job-1'));
+    expect(reveal.data.aggregatedScore).toEqual(DUPLICATE_VECTOR);
+    expect(uploaded).toHaveLength(1);
+  });
+
+  it('a repeated claim whose disclosure does not hold is INVALID, not DUPLICATE: the gate comes first', async () => {
+    const s = scenario({ priors: 1, addendum: null });
+    const cid = [s.cids.listing, s.cids.claim, s.cids.claim].join(',');
+    const commit = await evaluateHandler(request(`1:${cid}`));
+    const [commitment] = commit.data.aggregatedScore;
+    const stored = await commitStore.get(BigInt(commitment).toString(16).padStart(64, '0'));
+    expect(stored.result.scores.map((x) => x.score)).toEqual(INVALID_VECTOR);
+    expect(stored.result.metadata.gate).toBe('disclosure');
   });
 
   it('a prior finding without report.md is a requester error (the request is the contract\'s, not the hunter\'s)', async () => {

@@ -70,6 +70,42 @@ describe('aiClient against hostile submissions', () => {
     expect(mockPost).toHaveBeenCalledTimes(1);
   });
 
+  // A commit carries bare numbers and the consumer reads them by position (a bounty: FUND at index 1).
+  const OUT = ['DONT_FUND', 'FUND'];
+  const named = (pairs) => pairs.map(([outcome, score]) => ({ outcome, score }));
+  test.each([
+    ['one score too many', named([['DONT_FUND', 0], ['FUND', 1000000], [undefined, 0]]), /3 scores for 2 requested outcomes/],
+    ['one too few', named([['FUND', 1000000]]), /1 scores for 2 requested outcomes/],
+    ['other labels', named([['REJECT', 0], ['ACCEPT', 1000000]]), /other than the ones requested/],
+    ['a label twice', named([['FUND', 400000], ['FUND', 600000]]), /other than the ones requested/],
+    ['scores with no labels', [{ score: 0 }, { score: 1000000 }], /other than the ones requested/],
+  ])('refuses %s for the requested outcomes, without retrying', async (_name, scores, why) => {
+    mockPost.mockResolvedValue({ data: { scores, justification: 'x' } });
+    await expect(aiClient.evaluate({ prompt: 'Judge it', models: [], outcomes: OUT }, dir)).rejects.toThrow(why);
+    expect(mockPost).toHaveBeenCalledTimes(1);
+  });
+
+  test('labelled scores in another order are committed in the requested order; in order they are untouched', async () => {
+    mockPost.mockResolvedValue({ data: { scores: named([['FUND', 900000], ['DONT_FUND', 100000]]), justification: 'x' } });
+    expect((await aiClient.evaluate({ prompt: 'Judge it', models: [], outcomes: OUT }, dir)).scores).toEqual(named([['DONT_FUND', 100000], ['FUND', 900000]]));
+    mockPost.mockResolvedValue({ data: { scores: named([['DONT_FUND', 100000], ['FUND', 900000]]), justification: 'x' } });
+    expect((await aiClient.evaluate({ prompt: 'Judge it', models: [], outcomes: OUT }, dir)).scores).toEqual(named([['DONT_FUND', 100000], ['FUND', 900000]]));
+  });
+
+  test('the positional answer (a bare score array) is labelled by position and must still have the requested length', async () => {
+    mockPost.mockResolvedValue({ data: { score: [100000, 900000], justification: 'x' } });
+    expect((await aiClient.evaluate({ prompt: 'Judge it', models: [], outcomes: OUT }, dir)).scores).toEqual(named([['DONT_FUND', 100000], ['FUND', 900000]]));
+    mockPost.mockResolvedValue({ data: { score: [100000, 800000, 100000], justification: 'x' } });
+    await expect(aiClient.evaluate({ prompt: 'Judge it', models: [], outcomes: OUT }, dir)).rejects.toThrow(/3 scores for 2/);
+    mockPost.mockResolvedValue({ data: { score: [1000000], justification: 'x' } });
+    expect((await aiClient.evaluate({ prompt: 'Judge it', models: [], outcomes: ['FUND'] }, dir)).scores).toEqual(named([['FUND', 1000000]]));
+  });
+
+  test('a request that names no outcomes is answered as before', async () => {
+    mockPost.mockResolvedValue({ data: { scores: [{ outcome: 'unnamed', score: 1 }, { outcome: 'unnamed', score: 2 }, { outcome: 'unnamed', score: 3 }], justification: 'x' } });
+    expect((await aiClient.evaluate({ prompt: 'Judge it', models: [] }, dir)).scores).toHaveLength(3);
+  });
+
   test('accepts integer scores in range', () => {
     expect(committableScoresProblem(GOOD)).toBeNull();
   });

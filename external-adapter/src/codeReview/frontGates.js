@@ -38,7 +38,7 @@ const { codeReview, MalformedArchiveError: LibMalformedArchiveError } = require(
 const { CodeReviewRequesterError, issueCodes } = require('./errors');
 const { readMember, utf8, looksLikePatch, jsonObject } = require('./archiveMembers');
 const { readMachineLines } = require('./addendum');
-const { buildCodeReviewInvalidVerdict } = require('./verdict');
+const { buildCodeReviewInvalidVerdict, buildCodeReviewPriorDuplicateVerdict } = require('./verdict');
 const { devTrustActive } = require('./config');
 
 /** Assumption A8: the bridge does not tell the EA the request's class, and code-premium is not enabled. */
@@ -109,7 +109,11 @@ function assertRequestLayout(cidArray) {
     throw requester('CODE_REVIEW_CIDS',
       `at most ${maxCids()} CIDs (the listing, the claim and ${codeReview.MAX_PRIOR_FINDINGS} prior findings); this request has ${cidArray.length}`);
   }
-  if (new Set(cidArray).size !== cidArray.length) {
+  // The claim's own CID may be among the prior findings: a hunter that reveals an archive already
+  // paid on this listing gets exactly this request from the contract, and it is a DUPLICATE (gate
+  // 6b below), not a request nobody can answer. Any other repeat is the requester's mistake.
+  const [listingCid, claimCid, ...priorCids] = cidArray;
+  if (listingCid === claimCid || priorCids.includes(listingCid) || new Set(priorCids).size !== priorCids.length) {
     throw requester('CODE_REVIEW_CIDS', 'a CID appears more than once in the request');
   }
 }
@@ -434,6 +438,16 @@ async function runFrontGates(input) {
       throw requester('CODE_REVIEW_DISCLOSURE_KEY', 'BAD_DISCLOSURE_KEY: the listing\'s disclosureKey cannot be used');
     }
     return invalid({ gate: 'disclosure', check: disclosure.code, reason: disclosure.reason });
+  }
+
+  // 6b. The claim is, byte for byte, a finding already valid on this listing (its CID is one of
+  // the priors). Decided here, after the disclosure gate has shown the hunter committed to this
+  // very archive, and before any sandbox run or model call. The contract settles such a claim
+  // DUPLICATE whatever the jury says; without this every arbiter answered a requester error and
+  // the claim held the queue until its rounds ran out.
+  if (priorCids.includes(claimCid)) {
+    logger.warn(`${runTag} code-review claim ${claimCid}: the same archive as a prior finding → ${listing.outcomes[1]}`);
+    return { verdict: buildCodeReviewPriorDuplicateVerdict(listing.outcomes, { bcid: claimCid }) };
   }
 
   // 7. inScope
