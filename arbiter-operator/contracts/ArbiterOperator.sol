@@ -89,8 +89,16 @@ interface IArbiterOperator is IERC165 {
 contract ArbiterOperator is Operator, ERC165, IArbiterOperator {
     /*──────────────  CONFIG  ──────────────*/
 
-    /// Matches Chainlink upstream (node sends ≈500 k gas).
-    uint256 private constant MY_MINIMUM_CONSUMER_GAS_LIMIT = 400_000;
+    /// The least gas a fulfilment must still have when the callback starts. The aggregator's
+    /// costliest callback is the reveal that finalizes a round: at most 3.3M gas (measured and
+    /// asserted in the dispatcher's test/aggregator.reveals.test.js: 3.21M at N = 27 with six
+    /// values and 100-character CIDs). A failed callback does not revert the fulfilment, so with
+    /// less than that the reveal was consumed, could not be sent again, and its arbiter was scored
+    /// as a no-show. Below this minimum the whole transaction reverts and the request stays
+    /// open. It was 400,000 (Chainlink's). The node's job sends 9,000,000
+    /// (chainlink-node/basicJobSpec); installer/tests/job-timeouts-values.test.sh holds the two
+    /// numbers together.
+    uint256 private constant MY_MINIMUM_CONSUMER_GAS_LIMIT = 4_000_000;
     uint256 private constant KEEPER_QUERY_GAS = 50_000;
 
     /*────────  RK allow-list STORAGE  ─────*/

@@ -37,9 +37,9 @@ describe('ArbiterOperator admission (local ERC-677 integration)', function () {
   }
   const args = event => [event.requestId, event.payment, event.requester, event.callbackFunctionId, event.cancelExpiration];
   const allowed = event => op.isAuthorizedRequest(...args(event));
-  async function fulfill(event, method = 'fulfillOracleRequestV') {
+  async function fulfill(event, method = 'fulfillOracleRequestV', gasLimit = 9000000) {
     const data = ethers.AbiCoder.defaultAbiCoder().encode(['bytes32', 'uint256[]', 'string'], [event.requestId, [1000000, 0], 'cid:salt']);
-    return op.connect(node)[method](...args(event), method === 'fulfillOracleRequest' ? ethers.ZeroHash : data, { gasLimit: 1500000 });
+    return op.connect(node)[method](...args(event), method === 'fulfillOracleRequest' ? ethers.ZeroHash : data, { gasLimit });
   }
   async function rejectedWithoutWork(action) {
     const before = await link.balanceOf(op.target);
@@ -93,6 +93,18 @@ describe('ArbiterOperator admission (local ERC-677 integration)', function () {
     await approve(); const event = await send();
     assert.equal(event.payment, 0n); assert.equal(await allowed(event), true);
     await (await fulfill(event)).wait(); assert.equal(await requester.callbacks(), 1n);
+  });
+  it('a fulfilment that could not give the callback 4,000,000 gas reverts whole: the request stays open and is fulfilled with the job\'s 9,000,000', async () => {
+    await approve(); const event = await send(requester, {}, 0);
+    // 3.3M is the aggregator's costliest callback; 4.0M sent leaves less than the minimum after the operator's own work
+    for (const gasLimit of [500000, 3300000, 4000000]) {
+      await assert.rejects(async () => (await fulfill(event, 'fulfillOracleRequestV', gasLimit)).wait());
+      assert.equal(await requester.callbacks(), 0n);
+      assert.equal(await allowed(event), true, 'still pending: nothing was consumed');
+    }
+    await (await fulfill(event)).wait();
+    assert.equal(await requester.callbacks(), 1n);
+    assert.equal(await allowed(event), false);
   });
   it('rejects direct calls not from the configured payment token', async () => {
     await approve();

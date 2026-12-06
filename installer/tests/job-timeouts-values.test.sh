@@ -28,6 +28,15 @@ grep -q '300s' "$JOB" && bad "basicJobSpec still names 300s" || ok
 # The transaction gas limit: the template and the tool that raises live jobs agree.
 grep -qE '^\s+gasLimit="9000000"$' "$JOB" && ok || bad "basicJobSpec: the transaction gasLimit is not 9000000"
 grep -qE '^TX_GAS = 9000000 ' "$ROOT/util/apply-job-timeouts.sh" && ok || bad "apply-job-timeouts.sh: TX_GAS is not the template's 9000000"
+# The operator refuses a fulfilment whose callback would start with less than its minimum (a
+# reveal that runs out of gas inside the callback is consumed and lost). The job must send enough
+# for that minimum plus the operator's own work, with room to spare.
+python3 - "$JOB" "$REPO/arbiter-operator/contracts/ArbiterOperator.sol" <<'PY' && ok || bad "the job's gasLimit does not clear ArbiterOperator's minimum callback gas (4,000,000) by 2x"
+import re, sys
+job = int(re.search(r'gasLimit="(\d+)"', open(sys.argv[1]).read()).group(1))
+minimum = int(re.search(r'MY_MINIMUM_CONSUMER_GAS_LIMIT = ([0-9_]+);', open(sys.argv[2]).read()).group(1).replace('_', ''))
+sys.exit(0 if minimum == 4_000_000 and job >= 2 * minimum else 1)
+PY
 
 # ── Text mode: the template changed in those two values and nothing else ─────
 # The reviewed hardened template includes authentication and both admission
