@@ -5,6 +5,8 @@
  * gateway and of Pinata, on loopback, with no key that means anything.
  *
  *   GET  /ipfs/<cid>                 the bytes, or 404
+ *   GET  /ipfs/<cid>?format=car      the file's blocks as a CAR, as a trustless gateway serves them, so
+ *                                    the client can check a file of more than one block against its CID
  *   POST /pinning/pinFileToIPFS      multipart "file", Authorization: Bearer <pinKey>; answers { IpfsHash }
  *
  * CIDs are real CIDv0s of the bytes. The EA is pointed here with IPFS_GATEWAY and
@@ -14,6 +16,7 @@
  */
 
 const http = require('http');
+const crypto = require('crypto');
 const Hash = require('ipfs-only-hash');
 
 function readBody(req) {
@@ -38,6 +41,68 @@ function firstPart(body, contentType) {
   const close = body.indexOf(Buffer.concat([Buffer.from('\r\n'), delimiter]), start);
   if (close < 0) return null;
   return body.subarray(start, close);
+}
+
+const CHUNK = 262144; // the importer's default chunk size
+const MAX_LINKS = 174; // and its default links per node: one root over the leaves up to 174 chunks
+
+function varint(n) {
+  const out = [];
+  let v = n;
+  while (v >= 0x80) {
+    out.push((v % 0x80) | 0x80);
+    v = Math.floor(v / 0x80);
+  }
+  out.push(v);
+  return Buffer.from(out);
+}
+const field = (tag, bytes) => Buffer.concat([Buffer.from([tag]), varint(bytes.length), bytes]);
+const multihash = (block) => Buffer.concat([Buffer.from([0x12, 0x20]), crypto.createHash('sha256').update(block).digest()]);
+
+/**
+ * The blocks of a file as the default importer makes them for a CIDv0 (dag-pb, UnixFS leaves of
+ * 256 KiB, one root), root first, as a CARv1. Null when the root is not `cid`: a file past one
+ * root's links, which this local IPFS then serves in the plain form only.
+ * @param {string} cid
+ * @param {Buffer} bytes
+ * @returns {Buffer|null}
+ */
+function carOf(cid, bytes) {
+  const leaves = [];
+  for (let at = 0; at < bytes.length || at === 0; at += CHUNK) {
+    const data = bytes.subarray(at, at + CHUNK);
+    const unixfs = Buffer.concat([Buffer.from([0x08, 0x02]), data.length ? field(0x12, data) : Buffer.alloc(0), Buffer.from([0x18]), varint(data.length)]);
+    leaves.push({ size: data.length, block: field(0x0a, unixfs) });
+  }
+  if (leaves.length > MAX_LINKS) return null;
+  const blocks = [];
+  if (leaves.length === 1) {
+    blocks.push({ hash: multihash(leaves[0].block), block: leaves[0].block });
+  } else {
+    const hashed = leaves.map((leaf) => ({ ...leaf, hash: multihash(leaf.block) }));
+    const links = hashed.map((leaf) => field(0x12, Buffer.concat([field(0x0a, leaf.hash), Buffer.from([0x12, 0x00, 0x18]), varint(leaf.block.length)])));
+    const unixfs = Buffer.concat([Buffer.from([0x08, 0x02, 0x18]), varint(bytes.length), ...hashed.map((leaf) => Buffer.concat([Buffer.from([0x20]), varint(leaf.size)]))]);
+    const root = Buffer.concat([...links, field(0x0a, unixfs)]);
+    blocks.push({ hash: multihash(root), block: root }, ...hashed);
+  }
+  if (bs58(blocks[0].hash) !== cid) return null;
+  // {roots: [cid], version: 1} in DAG-CBOR; a CID is tag 42 over 0x00 and its bytes
+  const header = Buffer.concat([Buffer.from('a165726f6f747381d82a582300', 'hex'), blocks[0].hash, Buffer.from('6776657273696f6e01', 'hex')]);
+  header[0] = 0xa2;
+  const parts = [varint(header.length), header];
+  for (const { hash, block } of blocks) parts.push(varint(hash.length + block.length), hash, block);
+  return Buffer.concat(parts);
+}
+
+const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+function bs58(buffer) {
+  let n = BigInt(`0x${buffer.toString('hex')}`);
+  let out = '';
+  while (n > 0n) {
+    out = B58[Number(n % 58n)] + out;
+    n /= 58n;
+  }
+  return out;
 }
 
 /**
@@ -73,6 +138,9 @@ async function startLocalIpfs({ pinKey }) {
           return reply(404, { error: 'not on this local IPFS' });
         }
         fetches.push(fetched[1]);
+        const wantsCar = url.searchParams.get('format') === 'car' || /application\/vnd\.ipld\.car/.test(req.headers.accept || '');
+        const car = wantsCar ? carOf(fetched[1], bytes) : null;
+        if (car) return reply(200, car, 'application/vnd.ipld.car; version=1');
         return reply(200, bytes, 'application/octet-stream');
       }
       if (req.method === 'POST' && url.pathname === '/pinning/pinFileToIPFS') {
