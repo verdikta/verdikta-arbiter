@@ -112,6 +112,9 @@ AI_TIMEOUT=300000              # Request timeout when calling the AI Node (ms)
 # and the attachments, and this node is paid at most its fee. A request over a limit is
 # refused before any model call (errored, no commit). Defaults are the class map's
 # ceilings (panel 5 x NO_COUNTS 2 x ITERATIONS 3 = 30 calls; 40 MiB of evidence).
+# When a request carries submitted archives, the requester's package and the submissions each
+# have half of the attachment limits to themselves (10 files and 20 MiB by default): a package
+# over its half is refused, a submission over its half gets the malformed-submission verdict.
 # A commit run whose input cannot be fetched answers with a decline, [blame, mode], which the
 # aggregator counts (src/utils/decline.js; blame 1 the question, 2 the submitted work, 0 other
 # material; mode 1 a gateway says it is not there, 2 the CID proves it is over the download cap). EA_DECLINE=0 answers nothing, as before.

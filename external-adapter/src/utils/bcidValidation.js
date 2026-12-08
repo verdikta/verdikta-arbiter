@@ -384,20 +384,28 @@ async function fetchAndTriageArchives(cidArray, tempDir, { archiveService, valid
 
 /**
  * The submitted archive whose attachments take a run over the attachment limits (count or bytes), or
- * null. The requester's own attachments are checked first and alone: over the limits there, it is the
- * requester's request (the WorkBudgetError propagates, no verdict). Then each bCID's attachments are
- * added in CID order, and the first that crosses a limit is returned as a MalformedArchiveError, a
- * property of the submitted bytes that every arbiter on the default limits sees the same way.
- * `check(query)` is aiClient.assertAttachmentBudget bound to the run's paths and budget.
+ * null. Each side has HALF of the limits to itself (utils/workBudget.js halfAttachmentBudget), so
+ * what a submission may attach never depends on what the requester attached. While the two shared
+ * one budget, a requester whose package listed 20 attachments made every submission that attached
+ * one file "over the work limits": a fixed verdict against the hunter, with no model call, that the
+ * requester chose (review 2026-12-08).
+ *
+ * The requester's attachments are checked first and alone (`checkRequester`): over its half, it is
+ * the requester's request (the WorkBudgetError propagates, no verdict). Then the bCIDs' attachments
+ * are added in CID order against the submitted half (`checkSubmitted`), and the first that crosses a
+ * limit is returned as a MalformedArchiveError, a property of the submitted bytes that every arbiter
+ * on the default limits sees the same way. Both callbacks are aiClient.assertAttachmentBudget bound
+ * to the run's paths and the half budget; only the requester's counts the primary manifest's
+ * support files.
  */
-function submissionOverAttachmentLimits({ requesterAttachments, bCIDManifests, check }) {
-  let additional = [...requesterAttachments];
-  check({ additional });
+function submissionOverAttachmentLimits({ requesterAttachments, bCIDManifests, checkRequester, checkSubmitted }) {
+  checkRequester({ additional: [...requesterAttachments] });
+  let additional = [];
   for (const item of bCIDManifests || []) {
     const files = (item && item.manifest && Array.isArray(item.manifest.additional)) ? item.manifest.additional : [];
     additional = [...additional, ...files.map(file => ({ ...file, evidenceSource: 'submitted' }))];
     try {
-      check({ additional });
+      checkSubmitted({ additional });
     } catch (err) {
       if (!isWorkBudgetError(err)) throw err;
       return new MalformedArchiveError({ cid: item.cid, expectedName: item.expectedName,

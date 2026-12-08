@@ -352,19 +352,42 @@ describe('bcidValidation', () => {
     const atMost = (n) => (query) => { if (query.additional.length > n) throw new WorkBudgetError(`${query.additional.length} attachments (at most ${n})`); };
     const bcid = (cid, n) => ({ cid, expectedName: 'submittedWork', manifest: { additional: Array.from({ length: n }, (_, i) => ({ name: `f${i}`, filename: `f${i}.txt` })) } });
 
-    it('names the submission whose attachments cross the limit, as a malformed archive', () => {
-      const r = submissionOverAttachmentLimits({ requesterAttachments: [{ name: 'rubric' }], bCIDManifests: [bcid('QmA', 1), bcid('QmB', 5)], check: atMost(4) });
+    const both = (n) => ({ checkRequester: atMost(n), checkSubmitted: atMost(n) });
+
+    it('names the submission whose attachments cross the submitted limit, as a malformed archive', () => {
+      const r = submissionOverAttachmentLimits({ requesterAttachments: [{ name: 'rubric' }], bCIDManifests: [bcid('QmA', 1), bcid('QmB', 4)], ...both(4) });
       expect(r).toBeInstanceOf(MalformedArchiveError);
       expect([r.cid, r.check, r.expectedName]).toEqual(['QmB', CHECKS.OVER_WORK_LIMITS, 'submittedWork']);
     });
 
     it('is null within the limits', () => {
-      expect(submissionOverAttachmentLimits({ requesterAttachments: [{}], bCIDManifests: [bcid('QmA', 2)], check: atMost(4) })).toBeNull();
+      expect(submissionOverAttachmentLimits({ requesterAttachments: [{}], bCIDManifests: [bcid('QmA', 2)], ...both(4) })).toBeNull();
     });
 
-    it('the requester over the limits on its own is the request\'s error, not a verdict', () => {
-      expect(() => submissionOverAttachmentLimits({ requesterAttachments: [{}, {}, {}], bCIDManifests: [bcid('QmA', 1)], check: atMost(2) }))
+    it('the requester over its limits is the request\'s error, not a verdict', () => {
+      expect(() => submissionOverAttachmentLimits({ requesterAttachments: [{}, {}, {}], bCIDManifests: [bcid('QmA', 1)], ...both(2) }))
         .toThrow(WorkBudgetError);
+    });
+
+    // review 2026-12-08: with one shared budget, a requester's 20 attachments made every submission
+    // that attached one file "over the work limits", a fixed verdict against the hunter
+    it('what the requester attached never counts against a submission', () => {
+      const full = Array.from({ length: 4 }, () => ({ name: 'rubric' }));
+      expect(submissionOverAttachmentLimits({ requesterAttachments: full, bCIDManifests: [bcid('QmA', 4)], ...both(4) })).toBeNull();
+    });
+
+    it('the real halves: 10 and 10 of the default 20 pass, an 11th on either side does not', () => {
+      const { DEFAULT_WORK_BUDGET, halfAttachmentBudget } = require('../../utils/workBudget');
+      const half = halfAttachmentBudget(DEFAULT_WORK_BUDGET);
+      expect([half.maxAttachments, half.maxAttachmentBytes]).toEqual([10, 20 * 1024 * 1024]);
+      const files = (n) => Array.from({ length: n }, () => ({ name: 'f' }));
+      const run = (requester, submitted) => submissionOverAttachmentLimits({
+        requesterAttachments: files(requester), bCIDManifests: [bcid('QmA', submitted)],
+        checkRequester: atMost(half.maxAttachments), checkSubmitted: atMost(half.maxAttachments)
+      });
+      expect(run(10, 10)).toBeNull();
+      expect(run(10, 11)).toBeInstanceOf(MalformedArchiveError);
+      expect(() => run(11, 1)).toThrow(WorkBudgetError);
     });
   });
 

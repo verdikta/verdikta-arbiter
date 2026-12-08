@@ -84,6 +84,19 @@ function assertJuryBudget(query, budget = workBudgetFromEnv()) {
   }
 }
 
+/**
+ * The share of the attachment limits each side of a request with submitted archives has to itself:
+ * half the count and half the bytes (rounded down), for the requester's package and for the
+ * submissions together. The whole limits still bound the run.
+ */
+function halfAttachmentBudget(budget) {
+  return {
+    ...budget,
+    maxAttachments: Math.floor(budget.maxAttachments / 2),
+    maxAttachmentBytes: Math.floor(budget.maxAttachmentBytes / 2)
+  };
+}
+
 module.exports = {
-  DEFAULT_WORK_BUDGET, WorkBudgetError, isWorkBudgetError, workBudgetFromEnv, modelCalls, assertJuryBudget
+  DEFAULT_WORK_BUDGET, WorkBudgetError, isWorkBudgetError, workBudgetFromEnv, halfAttachmentBudget, modelCalls, assertJuryBudget
 };

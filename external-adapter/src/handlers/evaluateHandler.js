@@ -22,7 +22,7 @@ const {
   isMalformedArchiveError,
   submissionOverAttachmentLimits
 } = require('../utils/bcidValidation');
-const { workBudgetFromEnv } = require('../utils/workBudget');
+const { workBudgetFromEnv, halfAttachmentBudget } = require('../utils/workBudget');
 const {
   installCidFetchCache,
   cidFetchCacheOptionsFromEnv,
@@ -442,11 +442,14 @@ const evaluate = async (request, options = {}) => {
         // archive, rather than an error no arbiter commits on (see utils/bcidValidation.js)
         const primaryPath = extractedPaths[cidArray[0]];
         const primaryManifestJson = JSON.parse(await fs.promises.readFile(path.join(primaryPath, 'manifest.json'), 'utf8'));
-        const budget = workBudgetFromEnv();
+        // each side has half of the attachment limits to itself (see submissionOverAttachmentLimits)
+        const half = halfAttachmentBudget(workBudgetFromEnv());
+        const evidenceRoots = Object.values(extractedPaths);
         const overLimits = submissionOverAttachmentLimits({
           requesterAttachments: allAttachments.filter(file => file.evidenceSource === 'requester'),
           bCIDManifests,
-          check: (query) => aiClient.assertAttachmentBudget(query, primaryPath, Object.values(extractedPaths), primaryManifestJson, budget)
+          checkRequester: (query) => aiClient.assertAttachmentBudget(query, primaryPath, evidenceRoots, primaryManifestJson, half),
+          checkSubmitted: (query) => aiClient.assertAttachmentBudget(query, primaryPath, evidenceRoots, null, half)
         });
         if (overLimits) {
           fetchCache.forget(overLimits.cid);
