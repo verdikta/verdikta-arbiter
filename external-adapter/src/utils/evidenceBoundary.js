@@ -205,8 +205,43 @@ async function assertInflatedSize(entries, maxBytes) {
   }
 }
 
+const ZIP_END_RECORD = Buffer.from([0x50, 0x4b, 0x05, 0x06]);
+const ZIP64_END_RECORD = Buffer.from([0x50, 0x4b, 0x06, 0x06]);
+const ZIP_TAIL_BYTES = 80; // where unzipper looks for the end record
+
+/**
+ * Refuse a ZIP whose zip64 end record declares more entries than the limit, BEFORE unzipper sees it.
+ * unzipper makes one promise per declared record before it reads any of them, so a 98-byte file
+ * declaring 20,000,000 records ran the process out of memory, and the entry-count check below came
+ * too late (review 2026-12-08). An ordinary end record holds at most 65,535, which is harmless.
+ *
+ * This does not follow unzipper's own arithmetic to the record it will read (a difference would be
+ * a way past the check): if any end record in the tail asks for zip64, every zip64 end record
+ * signature in the buffer is read as one, and the largest count decides. A stray signature in
+ * compressed data can only matter in an archive that asks for zip64, and then only by refusing it.
+ */
+function assertZipRecordCount(data, maxEntries) {
+  if (!Buffer.isBuffer(data)) return;
+  const tail = data.subarray(Math.max(0, data.length - ZIP_TAIL_BYTES));
+  let zip64 = false;
+  for (let at = tail.indexOf(ZIP_END_RECORD); at !== -1 && !zip64; at = tail.indexOf(ZIP_END_RECORD, at + 1)) {
+    if (at + 20 > tail.length) break;
+    zip64 = tail.readUInt16LE(at + 4) === 0xffff || tail.readUInt16LE(at + 10) === 0xffff
+      || tail.readUInt32LE(at + 16) === 0xffffffff;
+  }
+  if (!zip64) return;
+  for (let at = data.indexOf(ZIP64_END_RECORD); at !== -1; at = data.indexOf(ZIP64_END_RECORD, at + 1)) {
+    if (at + 40 > data.length) break;
+    const declared = data.readBigUInt64LE(at + 32);
+    if (declared > BigInt(maxEntries)) {
+      throw new WorkBudgetError(`the archive declares ${declared} entries (at most ${maxEntries})`);
+    }
+  }
+}
+
 /** Inspect ZIP paths/types, entry count and inflated size before letting the shared extractor touch the disk. */
 async function extractEvidenceArchive(archiveService, data, name, destination, budget = workBudgetFromEnv()) {
+  assertZipRecordCount(data, budget.maxArchiveEntries);
   const directory = await unzipper.Open.buffer(data);
   if (directory.files.length > budget.maxArchiveEntries) {
     throw new WorkBudgetError(`the archive has ${directory.files.length} entries (at most ${budget.maxArchiveEntries})`);
@@ -239,5 +274,5 @@ async function extractEvidenceArchive(archiveService, data, name, destination, b
 module.exports = {
   UnsafeEvidenceError, isUnsafeEvidenceError, assertBareCID, assertRelativePath,
   resolveEvidenceFile, resolveAttachmentPath, readEvidenceFile,
-  assertManifestReferences, assertSafeManifest, extractEvidenceArchive
+  assertManifestReferences, assertSafeManifest, assertZipRecordCount, extractEvidenceArchive
 };

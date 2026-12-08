@@ -32,10 +32,10 @@ const fs = require('fs');
 const path = require('path');
 const unzipper = require('unzipper');
 const {
-  assertBareCID, assertManifestReferences, assertSafeManifest, extractEvidenceArchive,
+  assertBareCID, assertManifestReferences, assertSafeManifest, assertZipRecordCount, extractEvidenceArchive,
   resolveEvidenceFile, isUnsafeEvidenceError
 } = require('./evidenceBoundary');
-const { isWorkBudgetError } = require('./workBudget');
+const { isWorkBudgetError, workBudgetFromEnv } = require('./workBudget');
 
 const FULL_SCORE = 1000000; // scores are micro-probabilities summing to 1,000,000
 
@@ -128,6 +128,8 @@ function classifyEvaluationError(error) {
  * @throws {MalformedArchiveError}
  */
 async function assertArchiveIsZip(archiveData, { cid, expectedName }) {
+  // before unzipper: a declared record count over the limit is a WorkBudgetError (see evidenceBoundary)
+  assertZipRecordCount(archiveData, workBudgetFromEnv().maxArchiveEntries);
   try {
     await unzipper.Open.buffer(archiveData);
   } catch (err) {
