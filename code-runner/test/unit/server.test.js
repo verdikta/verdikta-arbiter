@@ -264,12 +264,18 @@ test('close() admits nothing new and waits for every run to remove its sandbox',
   let release;
   const docker = fakeDocker(healthyDaemon({ step: () => new Promise((r) => { release = r; }) }));
   const config = testConfig();
-  const runner = createServer({ config, docker, log: silent, statfs, stepsFor: () => [async (ctx) => { await ctx.exec(['sleep', '100'], { name: 'poc' }); }] });
+  // The host's memory is given, as in start(): on a host with less free than the reserve and the run's limit, the run was
+  // refused at admission, no step ever started, and the wait below never ended (the file passed its tests and hung).
+  const runner = createServer({ config, docker, log: silent, statfs, meminfo, stepsFor: () => [async (ctx) => { await ctx.exec(['sleep', '100'], { name: 'poc' }); }] });
   const address = await runner.listen();
   const target = { host: address.host, port: address.port };
   const inFlight = request(target, { method: 'POST', path: '/v1/runs', body: runRequest() });
   // The step is running, so its sandbox exists: a run cancelled in admission has nothing to remove.
-  while (!release) await new Promise((r) => setTimeout(r, 10));
+  while (!release) {
+    // A run that never reached its step has answered: fail here, not by never ending.
+    const early = await Promise.race([inFlight, new Promise((r) => setTimeout(r, 10, null))]);
+    if (early) assert.fail(`the run answered before its step started: ${early.raw.slice(0, 300)}`);
+  }
   const closed = runner.close();
   const res = await inFlight;
   assert.equal(res.status, 503);
@@ -386,11 +392,66 @@ test('A1b: one execution slot: a second run while one is in flight abstains admi
   assert.equal(second.body.abstain.cause, 'admission_refused');
   assert.match(second.body.abstain.detail, /execution slot/);
   const health = await request(target, { path: '/health' });
-  assert.deepEqual(health.body.capacity.slots, { total: 1, inUse: 1 });
+  assert.deepEqual(health.body.capacity.slots, { total: 1, inUse: 1, waiting: 0 });
   release({ exitCode: 0 });
   assert.equal((await first).status, 200);
   const after = await request(target, { path: '/health' });
-  assert.deepEqual(after.body.capacity.slots, { total: 1, inUse: 0 });
+  assert.deepEqual(after.body.capacity.slots, { total: 1, inUse: 0, waiting: 0 });
+});
+
+test('M10: with a wait for the slot, a second run while one is in flight is served when the first is done, and /health shows it waiting', async (t) => {
+  const releases = [];
+  const docker = fakeDocker(healthyDaemon({ step: () => new Promise((r) => { releases.push(r); }) }));
+  const { runner, target } = await start({
+    docker, config: testConfig({ CODE_RUNNER_SLOT_WAIT_SECONDS: '60' }), stepsFor: () => [async (ctx) => { await ctx.exec(['sleep', '100'], { name: 'poc' }); }]
+  });
+  t.after(() => runner.close());
+  const first = request(target, { method: 'POST', path: '/v1/runs', body: runRequest() });
+  while (releases.length < 1) await new Promise((r) => setTimeout(r, 10));
+  const second = request(target, { method: 'POST', path: '/v1/runs', body: runRequest() });
+  let health;
+  do {
+    await new Promise((r) => setTimeout(r, 10));
+    health = await request(target, { path: '/health' });
+  } while (health.body.capacity.slots.waiting < 1);
+  assert.deepEqual(health.body.capacity.slots, { total: 1, inUse: 1, waiting: 1 });
+  assert.equal(health.status, 200, 'a run that waits is no fault of the host');
+  assert.equal(releases.length, 1, 'the second run has started nothing');
+  releases[0]({ exitCode: 0 });
+  assert.equal((await first).status, 200);
+  while (releases.length < 2) await new Promise((r) => setTimeout(r, 10));
+  releases[1]({ exitCode: 0 });
+  const answer = await second;
+  assert.equal(answer.status, 200, answer.raw.slice(0, 300));
+  assert.equal(answer.body.outcome, 'definitive');
+  const after = await request(target, { path: '/health' });
+  assert.deepEqual(after.body.capacity.slots, { total: 1, inUse: 0, waiting: 0 });
+});
+
+test('M10: a waiting run whose caller leaves is dropped from the line, and close() does not wait for it', async () => {
+  let release;
+  const docker = fakeDocker(healthyDaemon({ step: () => new Promise((r) => { release = r; }) }));
+  const { runner, target } = await start({
+    docker, config: testConfig({ CODE_RUNNER_SLOT_WAIT_SECONDS: '60' }), stepsFor: () => [async (ctx) => { await ctx.exec(['sleep', '100'], { name: 'poc' }); }]
+  });
+  const first = request(target, { method: 'POST', path: '/v1/runs', body: runRequest() });
+  while (!release) await new Promise((r) => setTimeout(r, 10));
+  const second = request(target, { method: 'POST', path: '/v1/runs', body: runRequest() });
+  let health;
+  do {
+    await new Promise((r) => setTimeout(r, 10));
+    health = await request(target, { path: '/health' });
+  } while (health.body.capacity.slots.waiting < 1);
+  // The runner stops: the run in flight is cancelled and removed, the one in line is cancelled where it waits.
+  const closed = runner.close();
+  const [a, b] = await Promise.all([first, second]);
+  assert.equal(a.body.abstain.cause, 'cancelled');
+  assert.equal(b.status, 503);
+  assert.equal(b.body.abstain.cause, 'cancelled');
+  assert.equal(b.body.abstain.step, 'admission');
+  await closed;
+  assert.equal(runner.runs.size, 0);
+  if (release) release({ exitCode: 0 });
 });
 
 test('A1b: GET /health reports the slots, the memory reserve and the registry allowlist', async (t) => {
@@ -402,7 +463,7 @@ test('A1b: GET /health reports the slots, the memory reserve and the registry al
   assert.equal(res.status, 200, res.raw);
   assert.deepEqual(res.body.capacity, {
     held: null,
-    slots: { total: 1, inUse: 0 },
+    slots: { total: 1, inUse: 0, waiting: 0 },
     memory: { availableMb: 6000, committedMb: 0, reserveMb: 1280, reserve: { chainlink: 512, postgres: 256, aiNode: 512, localModel: 0 }, error: null }
   });
   assert.deepEqual(res.body.images, {

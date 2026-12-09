@@ -156,6 +156,8 @@ function loadConfig(env = process.env, { root = CODE_RUNNER_ROOT, readFile = (p)
   const allow = parseAllowlist(blank(env.CODE_RUNNER_REGISTRY_ALLOWLIST) ? DEFAULT_REGISTRY_ALLOWLIST : String(env.CODE_RUNNER_REGISTRY_ALLOWLIST));
   for (const p of allow.problems) problems.push(`CODE_RUNNER_REGISTRY_ALLOWLIST: ${p}`);
   const slots = number('CODE_RUNNER_SLOTS', 1, 1, 16);
+  // How long a run may wait for a slot that is taken, inside its own deadline (admission.js); 0 refuses at once.
+  const slotWaitMs = number('CODE_RUNNER_SLOT_WAIT_SECONDS', 180, 0, 900) * 1000;
   const MAX_MB = 1024 * 1024;
   const memoryReserveMb = {
     chainlink: number('CODE_RUNNER_RESERVE_CHAINLINK_MB', 512, 0, MAX_MB),
@@ -186,6 +188,7 @@ function loadConfig(env = process.env, { root = CODE_RUNNER_ROOT, readFile = (p)
     deadlineReserveMs,
     registryAllowlist: allow.entries,
     slots,
+    slotWaitMs,
     memoryReserveMb,
     diskReserveMb,
     pullTimeoutMs,

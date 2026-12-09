@@ -41,7 +41,7 @@ const integrity = require('./integrity');
 const forge = require('./forge');
 const { forceCheckout } = require('./checkout');
 const { chooseDocuments, affectedPathsOf } = require('./pack');
-const { matchesAny, pocPatchPathsGate } = require('./common');
+const { matchingPaths, pocPatchPathsGate } = require('./common');
 const { reportablePath } = require('./patch');
 const crypto = require('node:crypto');
 const { Abstain, ABSTAIN, RequesterError } = require('./result');
@@ -147,8 +147,10 @@ async function runFixCheck(parent, { request, limits, kit, halted }) {
   fact.diff = { ...fixTouched.diff, applied: true };
   // git's -z names, already UTF-8 (patch.js), matched as the PoC's path gate matches them (R1-F2).
   const paths = fixTouched.touched.map((t) => t.path);
-  const inTests = kit.sortedUnique(paths.filter((p) => matchesAny(p, testGlobs)));
-  const inProtected = protectedGlobs.length ? kit.sortedUnique(paths.filter((p) => matchesAny(p, protectedGlobs))) : [];
+  const underTests = matchingPaths(paths, testGlobs);
+  const underProtected = matchingPaths(paths, protectedGlobs);
+  const inTests = kit.sortedUnique(paths.filter((p) => underTests.has(p)));
+  const inProtected = kit.sortedUnique(paths.filter((p) => underProtected.has(p)));
   const unreportable = kit.sortedUnique(paths.filter((p) => !reportablePath(p)));
   if (inTests.length || inProtected.length || unreportable.length) {
     const parts = [];

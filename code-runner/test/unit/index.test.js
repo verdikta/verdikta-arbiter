@@ -55,18 +55,26 @@ test('R5-F1: no run is admitted until the startup sweep has removed an earlier p
   let releaseList;
   const listed = new Promise((r) => { releaseList = r; });
   let removals = 0;
+  // The retry's removal answers only when the test lets it: the retry comes 30 ms after the failed sweep, and on a busy
+  // host the two requests below took longer than that, so the test found the runner open already (it failed there
+  // four times in six on the review's host).
+  let allowRetry;
+  const retryAllowed = new Promise((r) => { allowRetry = r; });
   const leftover = `vcr-aaaaaaaaaaaaaaaa-1\t${Math.floor(Date.now() / 1000) + 600}\n`;
   const h = healthyDaemon();
   const docker = fakeDocker({
     ...h,
     // The GC's listing (filtered by the instance label) answers only when the test lets it.
     ps: async (args) => (args.includes('--filter') ? (await listed, { stdout: removals >= 2 ? '' : leftover }) : { stdout: '' }),
-    rm: (args, ...rest) => {
+    rm: async (args, ...rest) => {
       if (!args.includes('vcr-aaaaaaaaaaaaaaaa-1')) return h.rm(args, ...rest);
+      if (removals === 0) {
+        removals = 1;
+        return { exitCode: 1, stderr: 'Error response from daemon: removal of container vcr-aaaaaaaaaaaaaaaa-1 is already in progress' };
+      }
+      await retryAllowed;
       removals += 1;
-      return removals === 1
-        ? { exitCode: 1, stderr: 'Error response from daemon: removal of container vcr-aaaaaaaaaaaaaaaa-1 is already in progress' }
-        : { stdout: '' };
+      return { stdout: '' };
     }
   });
   const config = testConfig();
@@ -82,7 +90,7 @@ test('R5-F1: no run is admitted until the startup sweep has removed an earlier p
     server: { meminfo: async () => ({ availableMb: 1e6, error: null }), statfs: async () => ({ bavail: 1e12, bsize: 1 }), stepsFor: () => [] }
   });
   // Whatever an assertion does, the sweep is let go and the runner stopped.
-  t.after(async () => { releaseList(); (await starting).stop('test'); });
+  t.after(async () => { releaseList(); allowRetry(); (await starting).stop('test'); });
   while (docker.callsOf('ps').length === 0) await new Promise((r) => setTimeout(r, 5));
   // The sweep is running: the listener is up (it is the instance lock) and admits nothing.
   const during = await request(at, { method: 'POST', path: '/v1/runs', body: runRequest() });
@@ -100,6 +108,7 @@ test('R5-F1: no run is admitted until the startup sweep has removed an earlier p
   assert.match(health.body.capacity.held, /earlier process/);
   assert.equal(docker.callsOf('create').length, 0, 'no sandbox while the leftover may still run');
   // The retry removes it, and runs are admitted again.
+  allowRetry();
   const until = Date.now() + 5000;
   while (runner.capacity.held && Date.now() < until) await new Promise((r) => setTimeout(r, 10));
   assert.equal(runner.capacity.held, null);

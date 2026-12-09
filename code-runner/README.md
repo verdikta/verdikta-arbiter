@@ -185,7 +185,7 @@ the answer is 401 whatever the route.
   "dataRoot": { "path": "/var/lib/verdikta-code-runner/docker", "freeBytes": 38000000000, "error": null },
   "maintenance": false,
   "capacity": {
-    "slots": { "total": 1, "inUse": 0 },
+    "slots": { "total": 1, "inUse": 0, "waiting": 0 },
     "memory": { "availableMb": 9800, "committedMb": 0, "reserveMb": 1280,
                 "reserve": { "chainlink": 512, "postgres": 256, "aiNode": 512, "localModel": 0 }, "error": null }
   },
@@ -195,7 +195,7 @@ the answer is 401 whatever the route.
 }
 ```
 
-Busy slots are reported, not a failure (they free up). Under `runsc`, a host
+Busy slots, and runs waiting for one (`waiting`), are reported, not a failure (they free up). Under `runsc`, a host
 whose available memory cannot be measured is not ok: every run would be
 refused. So is a host whose `runsc` is not the release `@verdikta/common` pins,
 or whose release cannot be measured (`gvisor` is what `<path> --version` said,
@@ -1247,6 +1247,26 @@ cheap signal a juror can read. Ordinary tests raise none: forge-std imports,
 inline fuzz or read-only file settings, a write to a scratch directory the
 maker or an inline grant allows, `console.log`, revert messages.
 
+**A hunter's lines are read in linear time, and whole** (review of 2026-12-09,
+H3). The flags above and the tier-A `frameworkReferences` are read in the
+runner's own process, between awaits, on lines as long as the patch may be
+(2,000,000 bytes): one line of `<` and spaces took the `junit-markup` pattern
+hours, with `/health`, the deadline and cancellation stopped meanwhile.
+`src/lines.js` holds the rule and its helpers: a pattern over such text has no
+`*`, `+` or `{n,}` (`bounded()` refuses one when the module loads); "any run of
+white space" is read on the line with each run made one space; what needs a
+longer look (a trap's quoted command, an inline grant's `{…}`, a write
+cheatcode's arguments) is read by a scanner that goes over the line once. No
+line is cut at a length: padding a line hides nothing, a long honest line
+(creation bytecode in a `hex"…"` literal) is no flag, and no new flag kind was
+needed. The answers are what the patterns they replaced gave:
+`test/unit/lines.test.js` keeps the old patterns as the reference, puts random
+lines of what they read through both, and reads a 2 MB line of every slow
+shape inside a time budget. The same file holds the other patterns over a
+hunter's or a registry's text that were read for the same shapes (`plainDir`'s
+trailing slashes, `poc.command`'s `$` runs, the Docker CLI's `dial unix`
+line).
+
 ### The compiler is pinned
 
 Owner decision Q37. A patch that changed what names the compiler would have forge run its
@@ -1595,6 +1615,11 @@ finding.json and the recorded failures alone:
   forge's own, whole, or the form the report carries (repository-relative,
   at most 2,000 characters): either matches. Whitespace runs compare as one
   space.
+- A failure message is as long as the test makes it. Each is put in its
+  compared form once and searched for every quoted fragment in one pass
+  (`fragmentFinder`), so the gate's time is the messages' length plus the
+  observable's, not their product (three runs of a 2 MiB message and 248
+  fragments took 55 s of the runner's own process; review of 2026-12-09).
 
 So a finding names its test and quotes what forge printed:
 `"observable": "test_withdraw_drains fails with \"vault balance 0 after one withdraw\""`.
@@ -1981,6 +2006,18 @@ is unchanged. A scan that fails on the host abstains, as every step of the fix c
   are a best effort on the text, which cannot follow every alias.
 - **The text rules read comments:** a test that names a cheatcode's signature in a comment is
   flagged. The cost is small, since these strings have no business there.
+- **A respelled selector, signature or handle is not read** (review of 2026-12-09, M12, open):
+  `bytes4(0x70ca_10bb)` (a digit separator), `hex"70ca10bb"`, `"st\x6fre(address,bytes32,bytes32)"`
+  (a string escape) and `address c = address(vm); c.call(…)` are read by no text rule, and
+  `rules/honesty.yml` has no pattern for them. Reading them
+  means a change to the text rules (and, for the handle, to `rules/honesty.yml`), and each is
+  pinned: the text rules' hash to `RUNNER_VERSION`, the rule file to common's rule-set version,
+  and both to the conformance canary's report hash, which `@verdikta/common` publishes. So the
+  fix ships with a new runner version, a new canary run and a common release, not alone.
+- **Two files whose names are not UTF-8 can read as one path** (`patch.js` decodes git's `-z`
+  names as UTF-8, where an invalid byte becomes U+FFFD): the flags of one may be reported under
+  the other's lines. Open; the fix is to refuse such a name at `testPathsOnly`, which changes a
+  gate.
 - **A crafted file at the edge of the memory bound** could read differently between hosts. No gate
   reads it, and it is the same class as A3b's recorded limit on report hashes.
 - **`// forgefmt: disable-…`** in a fix makes forge fmt pass that code. It is a fact about
@@ -2052,7 +2089,21 @@ fix is informational, refusing one costs the hunter nothing: the report says
      admission until every sandbox of the run is gone. A sandbox that could
      not be removed keeps the slot, its memory and the image held: the runner
      retries the removal in the background (2 s, doubling to 60 s; the GC may
-     get there first) and releases them only once it is gone;
+     get there first) and releases them only once it is gone.
+     **A run that finds every slot taken waits for one** (review of
+     2026-12-09, M10: with one slot and no wait, a slow claim on one listing
+     made the arbiter abstain on every claim that arrived meanwhile). The line
+     is first come, first served, and a slot that frees goes to its head, not
+     to a run that arrives just then. The wait is bounded by the time the
+     run's own deadline leaves beyond `runSeconds` and the scan (a run admitted
+     after a wait has its whole time), by `CODE_RUNNER_SLOT_WAIT_SECONDS`
+     (default 180; `0` refuses at once, as before) and by 8 runs in line; past
+     any of them the answer is `admission_refused`, as it was. After the wait
+     every check is made again (the lock, the daemon, the memory): a run
+     refused then hands the slot to the next. A caller that leaves while its
+     run waits frees its place (`cancelled`). The External Adapter waits for
+     the runner's answer until the same deadline either way, so a wait is
+     invisible to it but for the time; `/health` shows `slots.waiting`;
    - **the memory reserve**, as in verdikta-agents' sandbox-kit: the host's
      `MemAvailable` (`/proc/meminfo`), less the memory limits of the runs
      already admitted (their whole limit, whatever they use yet) and this
@@ -2191,6 +2242,7 @@ image-pull failure"), never a verdict.
 | `CODE_RUNNER_DEADLINE_RESERVE_MS` | `5000` | Time kept for teardown and the response. |
 | `CODE_RUNNER_REGISTRY_ALLOWLIST` | `ghcr.io/verdikta` | Where env images may be pulled from: `host[:port][/path]` entries, comma or space separated. A loopback host is a dev entry (a local `registry:2`). |
 | `CODE_RUNNER_SLOTS` | `1` | Runs at once (1-16). |
+| `CODE_RUNNER_SLOT_WAIT_SECONDS` | `180` | How long a run may wait for a slot that is taken (0-900), inside its own deadline; `0` refuses at once ([Images and admission](#images-and-admission)). |
 | `CODE_RUNNER_RESERVE_CHAINLINK_MB` | `512` | Memory headroom kept for Chainlink. |
 | `CODE_RUNNER_RESERVE_POSTGRES_MB` | `256` | For Postgres. |
 | `CODE_RUNNER_RESERVE_AI_NODE_MB` | `512` | For the AI Node. |
@@ -2202,7 +2254,8 @@ image-pull failure"), never a verdict.
 ## Tests
 
 ```bash
-npm test                                   # unit tests, no Docker
+npm test                                   # unit tests, no Docker (node --test test/unit/*.test.js: the shell lists the files,
+                                           # since Node 22 no longer takes a directory there and Node 20 expands no pattern itself)
 CODE_RUNNER_RUNTIME=runc npm run test:docker    # needs a Docker daemon
 CODE_RUNNER_RUNTIME=runsc npm run test:docker   # Linux with gVisor registered as runsc
 ```
@@ -2626,7 +2679,14 @@ summary, a notice and the `conformance-and-calibration` artifact.
 - **Common** (`src/common.js`): everything the runner reads from
   `@verdikta/common`: `CLASS_HARD_LIMITS`, `SPEC_LIMIT_MAXIMA`, `OCI_PLATFORM`,
   `BASE_IMAGE_PINS`, `FORGE_FUZZ_SEED`, `GVISOR_RELEASE`, `SEMGREP_RULES_VERSION`,
-  `REPORT_LIMITS`, `getCodeClass`, `pocPatchPathsGate`, `matchesAny`,
+  `REPORT_LIMITS`, `getCodeClass`, `pocPatchPathsGate`, `matchesAny` (and
+  `matchingPaths`, which answers it for a whole list with the globs compiled
+  once: a snapshot's entries, a tree's files and a patch's paths are matched
+  that way, review of 2026-12-09, M9; the matching itself stays common's
+  automaton, some microseconds per path and glob while a glob is still live,
+  so 64 globs that all start `**/` over a listing of a million entries are
+  still minutes of the runner's own process: open, and common's to make
+  cheaper),
   `splitByStakeScope`, `selectDocuments`, `isDocumentText`, `CONTEXT_PACK_TIERS`,
   `STAKE_DOCUMENT_LIMITS`, `baselineSets`, the validators and the report's hash. No
   local copy of any of them is left in `src/` (`test/unit/common.test.js`).

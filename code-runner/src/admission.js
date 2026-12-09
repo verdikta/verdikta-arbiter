@@ -11,6 +11,16 @@
  *
  * - **Execution slots** (CODE_RUNNER_SLOTS, default 1): at most that many
  *   runs hold a slot at once, from admission until their sandboxes are gone.
+ *   A run that finds every slot taken waits for one (review of 2026-12-09,
+ *   M10: with one slot and no wait, a slow claim on one listing made the
+ *   arbiter abstain on every other claim that arrived meanwhile). The wait
+ *   is first come, first served, and bounded three ways: by the time its
+ *   own deadline leaves beyond what the run may need (so a run admitted
+ *   after a wait still has its runSeconds and its scan), by
+ *   CODE_RUNNER_SLOT_WAIT_SECONDS (default 180; 0 refuses at once, as
+ *   before), and by MAX_SLOT_WAITERS runs waiting at once. Every check is
+ *   made again after the wait, on what is true then. The External Adapter
+ *   waits for the runner's answer until that same deadline either way.
  * - **The memory reserve**, as in verdikta-agents' sandbox-kit: a run is
  *   admitted only if the host's available memory (MemAvailable), less the
  *   memory limits of the runs already admitted (their whole limit, whatever
@@ -30,6 +40,9 @@ const { dockerInfo } = require('./daemon');
 const { passProblem } = require('./conformance');
 
 const nullLog = { info() {}, warn() {}, error() {}, debug() {} };
+
+/** Runs that may wait for a slot at once: each holds its request (megabytes) and its caller's connection. */
+const MAX_SLOT_WAITERS = 8;
 
 /** True while an install or upgrade holds the lock (the installer creates the file, A8). */
 function maintenanceLocked(file, exists = fs.existsSync) {
@@ -103,6 +116,49 @@ class Capacity {
     this.last = { availableMb: null, error: 'not measured yet' };
     /** Why no run is admitted at all for now (null: runs are admitted). */
     this.held = null;
+    /** Runs waiting for a slot, in the order they came: { wake }. */
+    this.waiters = [];
+    /** Slots a release handed to a waiter that has not taken its ticket yet: no other run may take them. */
+    this.reserved = 0;
+  }
+
+  /** A slot is free: it goes to the run that has waited longest, if any waits. */
+  passSlot() {
+    const next = this.waiters.shift();
+    if (!next) return;
+    this.reserved += 1;
+    next.wake(true);
+  }
+
+  /**
+   * Wait for a slot, at most `ms`, and no longer than the caller stays. Resolves true when a release handed this run
+   * a slot (counted in `reserved` until the run takes its ticket or gives it up), false when the time ran out or
+   * the caller left.
+   */
+  waitForSlot(ms, signal) {
+    return new Promise((resolve) => {
+      let timer = null;
+      const waiter = {
+        wake: (got) => {
+          clearTimeout(timer);
+          if (signal) signal.removeEventListener('abort', leave);
+          resolve(got);
+        }
+      };
+      const leave = () => {
+        const at = this.waiters.indexOf(waiter);
+        // Not in the queue: a release has already handed it a slot.
+        if (at < 0) return;
+        this.waiters.splice(at, 1);
+        waiter.wake(false);
+      };
+      this.waiters.push(waiter);
+      timer = setTimeout(leave, ms);
+      if (signal) {
+        signal.addEventListener('abort', leave, { once: true });
+        if (signal.aborted) leave();
+      }
+    });
   }
 
   /**
@@ -137,49 +193,89 @@ class Capacity {
 
   /**
    * admitRun()'s checks, then a slot and the memory reserve. Resolves a
-   * ticket whose release() frees the slot and the memory (idempotent).
+   * ticket whose release() frees the slot and the memory (idempotent) and
+   * hands the slot to the run that has waited longest. With every slot
+   * taken it waits for one, within the bounds above, and then makes every
+   * check again.
    * @throws {Abstain}
    */
   async admit({ config = this.config, docker, limits, stopAt, now = Date.now(), signal, exists = fs.existsSync, sandboxes = 1, minMemoryMb = 0, toolReserveMs = 0 }) {
-    await admitRun({ config, docker, limits, stopAt, now, signal, exists, toolReserveMs });
     // A run with the fix check has two sandboxes open at once, each with the spec's memory limit (node A3a).
     const count = Number.isInteger(sandboxes) && sandboxes > 0 ? sandboxes : 1;
     // A tool's sandbox (the scanner, A3c) opens once the others are closed, with limits of its own: the run holds at least its memory.
     const memoryMb = Math.max(limits.memoryMb * count, minMemoryMb);
-    const mem = await this.measure();
-    // From here on nothing is awaited: the check and the taking of the slot are one step.
     const refuse = (detail) => new Abstain(ABSTAIN.ADMISSION_REFUSED, detail, { step: 'admission' });
-    if (this.held) throw refuse(this.held);
-    if (this.tickets.size >= config.slots) {
-      throw refuse(config.slots === 1
-        ? 'the execution slot is in use (CODE_RUNNER_SLOTS=1)'
-        : `all ${config.slots} execution slots are in use (CODE_RUNNER_SLOTS)`);
-    }
-    const reserve = memoryReserve(config);
-    const committed = this.committedMb();
-    if (mem.availableMb === null) {
-      if (config.runtime === 'runsc') {
-        throw refuse(`the host's available memory could not be measured (${mem.error}), so the memory reserve cannot be kept`);
+    const inUse = config.slots === 1
+      ? 'the execution slot is in use (CODE_RUNNER_SLOTS=1)'
+      : `all ${config.slots} execution slots are in use (CODE_RUNNER_SLOTS)`;
+    const needMs = limits.runSeconds * 1000 + toolReserveMs;
+    const waitLimitMs = Number.isFinite(config.slotWaitMs) && config.slotWaitMs > 0 ? config.slotWaitMs : 0;
+    const waitUntil = Date.now() + waitLimitMs;
+    let waitedMs = 0;
+    /** A release handed this run a slot (`reserved` counts it) and it has not taken its ticket yet. */
+    let handed = false;
+    try {
+      for (let pass = 0; ; pass += 1) {
+        await admitRun({ config, docker, limits, stopAt, now: pass === 0 ? now : Date.now(), signal, exists, toolReserveMs });
+        const mem = await this.measure();
+        // From here on nothing is awaited: the check and the taking of the slot are one step.
+        if (this.held) throw refuse(this.held);
+        if (handed || this.tickets.size + this.reserved < config.slots) {
+          const reserve = memoryReserve(config);
+          const committed = this.committedMb();
+          if (mem.availableMb === null) {
+            if (config.runtime === 'runsc') {
+              throw refuse(`the host's available memory could not be measured (${mem.error}), so the memory reserve cannot be kept`);
+            }
+            this.log.warn('the host\'s available memory could not be measured; admitting without the memory check (runc development)', { error: mem.error });
+          } else if (mem.availableMb - committed - memoryMb < reserve.total) {
+            throw refuse(`the host has ${mem.availableMb} MiB available, ${committed} MiB held by runs in flight, and this run may use `
+              + `${memoryMb} MiB${count > 1 ? ` (${count} sandboxes of ${limits.memoryMb} MiB)` : ''}; ${reserve.total} MiB stays reserved (chainlink ${reserve.chainlink}, postgres ${reserve.postgres}, `
+              + `aiNode ${reserve.aiNode}, localModel ${reserve.localModel})`);
+          }
+          if (handed) {
+            this.reserved -= 1;
+            handed = false;
+          }
+          const ticket = {
+            memoryMb,
+            release: () => {
+              if (this.tickets.delete(ticket)) this.passSlot();
+            }
+          };
+          this.tickets.add(ticket);
+          return ticket;
+        }
+        // Every slot is taken. Wait for one while the deadline still leaves the run its time afterwards.
+        const started = Date.now();
+        const waitMs = Math.min(waitUntil - started, stopAt - started - needMs);
+        if (!(waitMs > 0)) throw refuse(waitedMs > 0 ? `${inUse}, and still was after ${waitedMs} ms of waiting` : inUse);
+        if (this.waiters.length >= MAX_SLOT_WAITERS) throw refuse(`${inUse}, and ${this.waiters.length} runs already wait for one`);
+        handed = await this.waitForSlot(waitMs, signal);
+        waitedMs += Date.now() - started;
+        if (!handed) {
+          if (signal && signal.aborted) throw new Abstain(ABSTAIN.CANCELLED, 'the run was cancelled while it waited for an execution slot', { step: 'admission' });
+          throw refuse(`${inUse}, and still was after ${waitedMs} ms of waiting (CODE_RUNNER_SLOT_WAIT_SECONDS, and the time the deadline leaves beyond the run's own)`);
+        }
+        if (waitedMs > 0) this.log.info('a run waited for an execution slot', { waitedMs });
       }
-      this.log.warn('the host\'s available memory could not be measured; admitting without the memory check (runc development)', { error: mem.error });
-    } else if (mem.availableMb - committed - memoryMb < reserve.total) {
-      throw refuse(`the host has ${mem.availableMb} MiB available, ${committed} MiB held by runs in flight, and this run may use `
-        + `${memoryMb} MiB${count > 1 ? ` (${count} sandboxes of ${limits.memoryMb} MiB)` : ''}; ${reserve.total} MiB stays reserved (chainlink ${reserve.chainlink}, postgres ${reserve.postgres}, `
-        + `aiNode ${reserve.aiNode}, localModel ${reserve.localModel})`);
+    } finally {
+      // Handed a slot and not admitted after all (a check failed after the wait): the slot goes to the next in line.
+      if (handed) {
+        this.reserved -= 1;
+        this.passSlot();
+      }
     }
-    const ticket = { memoryMb, release: () => { this.tickets.delete(ticket); } };
-    this.tickets.add(ticket);
-    return ticket;
   }
 
   status() {
     const { total, ...parts } = memoryReserve(this.config);
     return {
       held: this.held,
-      slots: { total: this.config.slots, inUse: this.tickets.size },
+      slots: { total: this.config.slots, inUse: this.tickets.size + this.reserved, waiting: this.waiters.length },
       memory: { availableMb: this.last.availableMb, committedMb: this.committedMb(), reserveMb: total, reserve: parts, error: this.last.error }
     };
   }
 }
 
-module.exports = { admitRun, maintenanceLocked, Capacity, readMeminfo, parseMemAvailableMb, memoryReserve };
+module.exports = { admitRun, maintenanceLocked, Capacity, readMeminfo, parseMemAvailableMb, memoryReserve, MAX_SLOT_WAITERS };

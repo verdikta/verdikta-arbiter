@@ -83,12 +83,13 @@
  */
 
 const crypto = require('node:crypto');
-const { matchesAny, normalizePath, REPORT_LIMITS, REPORT_MAX_LINE } = require('./common');
+const { matchesAny, matchingPaths, normalizePath, REPORT_LIMITS, REPORT_MAX_LINE } = require('./common');
 const { hermetic, BASE_ENV } = require('./git');
 const { WALK_CHECK } = require('./launcher');
 const { Abstain, ABSTAIN, RequesterError } = require('./result');
 const { Prefix } = require('./capture');
 const forge = require('./forge');
+const { collapseSpace, skipSpace, bounded, trimEndChar } = require('./lines');
 
 const WORK = '/work';
 const HOME = '/home/sandbox';
@@ -346,7 +347,8 @@ function plainDir(value) {
   if (typeof value !== 'string') return null;
   let v = value;
   if (v.startsWith(`${WORK}/`)) v = v.slice(WORK.length + 1);
-  v = v.replace(/^\.\//, '').replace(/\/+$/, '');
+  // No `/\/+$/`: it goes over a run of slashes once from each of them, and an inline grant's path is a hunter's text (H3).
+  v = trimEndChar(v.replace(/^\.\//, ''), '/');
   if (v === '' || v.startsWith('/') || /[\u0000-\u001f]/.test(v)) return null;
   if (v.split('/').some((s) => s === '' || s === '.' || s === '..')) return null;
   return v;
@@ -361,6 +363,35 @@ function displayPath(key) {
   return Buffer.from(key, 'latin1').toString('utf8');
 }
 
+/** How many paths go to the matcher at once: enough that compiling the globs is nothing beside matching them. */
+const GLOB_BATCH = 4096;
+
+/**
+ * The work-tree paths (latin1) among `rels` whose display form matches one of `globs`: what
+ * `matchesAny(displayPath(rel), globs)` answers for each, with the globs compiled once per GLOB_BATCH paths and not
+ * once per path (review of 2026-12-09, M9: a snapshot has up to a million entries, and the globs are a maker's).
+ * @param {Iterable<string>} rels
+ * @param {string[]} globs
+ * @returns {Set<string>}
+ */
+function matchingRels(rels, globs) {
+  const hits = new Set();
+  if (!Array.isArray(globs) || globs.length === 0) return hits;
+  let batch = [];
+  const flush = () => {
+    const names = batch.map(displayPath);
+    const matched = matchingPaths(names, globs);
+    if (matched.size) batch.forEach((rel, i) => { if (matched.has(names[i])) hits.add(rel); });
+    batch = [];
+  };
+  for (const rel of rels) {
+    batch.push(rel);
+    if (batch.length === GLOB_BATCH) flush();
+  }
+  if (batch.length) flush();
+  return hits;
+}
+
 /**
  * PATH as the shell reads it, from forge's directory (/work): an empty entry or
  * `.` is that directory, a relative one lies under it, and only an actual `./`
@@ -368,10 +399,14 @@ function displayPath(key) {
  */
 function parsePathDirs(value) {
   return value.split(':').map((d) => {
-    if (d.startsWith('/')) return d.replace(/\/+$/, '') || '/';
-    let rel = d;
-    while (rel.startsWith('./')) rel = rel.slice(2).replace(/^\/+/, '');
-    rel = rel.replace(/\/+$/, '');
+    if (d.startsWith('/')) return trimEndChar(d, '/') || '/';
+    // Each leading `./` and the slashes after it, by index: slicing once per `./` copies the rest each time.
+    let from = 0;
+    while (d.startsWith('./', from)) {
+      from += 2;
+      while (d[from] === '/') from += 1;
+    }
+    const rel = trimEndChar(d.slice(from), '/');
     return rel === '' || rel === '.' ? WORK : `${WORK}/${rel}`;
   });
 }
@@ -673,7 +708,15 @@ function classify(entries, { protectedGlobs = [], config, forgePath = '', realPa
   const sets = { protected: new Map(), dependencies: new Map(), framework: new Map(), artifacts: new Map(), repository: new Map() };
   const { deps, out, cache, filesCache, tools, pathRoots, outputs } = layout({ config, forgePath, realPath, pathDirs });
   const inWork = (p) => (typeof p === 'string' && p.startsWith(`${WORK}/`) ? p.slice(WORK.length + 1) : null);
-  for (const p of [...entries.keys()].sort()) {
+  const keys = [...entries.keys()].sort();
+  // Which entries a protected glob names, asked for the whole listing at once (matchingRels).
+  const protectedRels = matchingRels((function* workPaths() {
+    for (const p of keys) {
+      const rel = inWork(p);
+      if (rel !== null && rel !== '.git' && !rel.startsWith('.git/')) yield rel;
+    }
+  }()), protectedGlobs);
+  for (const p of keys) {
     const entry = entries.get(p);
     const d = describe(entry);
     if (p === `${WORK}/.git` || p.startsWith(`${WORK}/.git/`)) {
@@ -694,12 +737,11 @@ function classify(entries, { protectedGlobs = [], config, forgePath = '', realPa
     }
     const rel = inWork(p);
     if (rel === null) continue;
-    const name = displayPath(rel);
     // Where forge itself writes is never held to the reference, whatever else names it (a protected glob over out/, a
     // `libs` entry holding it): every honest compile would fail that check (R21-F1). The artifacts are held from run 1 on.
     // What the image already has there and a set names is refused before any claim code (outputConflicts, R22-F1).
     const output = outputs.some((dir) => under(rel, dir));
-    if (!output && protectedGlobs.length && matchesAny(name, protectedGlobs)) sets.protected.set(rel, d);
+    if (!output && protectedRels.has(rel)) sets.protected.set(rel, d);
     // forge's executable and solc are the framework wherever they are, forge's cache directory included (R1-F3).
     if (tools.includes(rel)) sets.framework.set(rel, d);
     if (cache && under(rel, cache)) {
@@ -747,13 +789,18 @@ function outputConflicts(entries, { protectedGlobs = [], config, forgePath = '',
       if (e && e.type === 'l' && !patchPaths.has(prefix)) found.add(`${displayPath(prefix)} is a link on the way to ${displayPath(dir)}, where forge writes`);
     }
   }
-  for (const [p, e] of entries) {
+  const inOutput = [];
+  for (const p of entries.keys()) {
     if (!p.startsWith(`${WORK}/`)) continue;
     const rel = p.slice(WORK.length + 1);
-    if (patchPaths.has(rel) || !outputs.some((dir) => under(rel, dir))) continue;
+    if (!patchPaths.has(rel) && outputs.some((dir) => under(rel, dir))) inOutput.push(rel);
+  }
+  const protectedRels = matchingRels(inOutput, protectedGlobs);
+  for (const rel of inOutput) {
+    const e = entries.get(`${WORK}/${rel}`);
     const name = displayPath(rel);
     if (e.type === 'l') found.add(`${name} is a link where forge writes`);
-    else if (deps.some((r) => under(rel, r)) || FRAMEWORK_FILES.includes(rel) || (protectedGlobs.length && matchesAny(name, protectedGlobs))) found.add(`${name} is watched and lies where forge writes`);
+    else if (deps.some((r) => under(rel, r)) || FRAMEWORK_FILES.includes(rel) || protectedRels.has(rel)) found.add(`${name} is watched and lies where forge writes`);
   }
   return [...found].sort();
 }
@@ -906,9 +953,16 @@ async function watchLinks(entries, sets, { config, testGlobs = [], patchPaths = 
       if (under(rel, dir)) return `${what} (${displayPath(dir)})`;
       if (holds && under(dir, rel)) return `a directory holding ${what} (${displayPath(dir)})`;
     }
-    if (testGlobs.length && matchesAny(displayPath(rel), testGlobs)) return 'paths.tests';
+    if (testGlobs.length && (underTests.has(rel) ? underTests.get(rel) : matchesAny(displayPath(rel), testGlobs))) return 'paths.tests';
     return null;
   }
+  /** Work-tree path → whether it is under paths.tests. Asked a round's targets at a time, so the globs are compiled once a round and not once a link (M9). */
+  const underTests = new Map();
+  const askTests = (rels) => {
+    const fresh = [...new Set(rels)].filter((rel) => !underTests.has(rel));
+    const hits = matchingRels(fresh, testGlobs);
+    for (const rel of fresh) underTests.set(rel, hits.has(rel));
+  };
 
   const resolution = new Map();
   const seen = new Set();
@@ -999,6 +1053,9 @@ async function watchLinks(entries, sets, { config, testGlobs = [], patchPaths = 
     const pending = frontier;
     frontier = [];
     const joins = new Map(categories.map((c) => [c, new Set()]));
+    if (testGlobs.length) {
+      askTests(pending.map(([abs]) => resolution.get(abs)).filter((r) => r && typeof r.real === 'string' && r.real.startsWith(`${WORK}/`)).map((r) => r.real.slice(WORK.length + 1)));
+    }
     for (const [abs, c] of pending) {
       visited += 1;
       const r = resolution.get(abs);
@@ -1951,60 +2008,205 @@ const WRITE_CHEATCODES = Object.freeze({
   writeFile: [0], writeFileBinary: [0], writeLine: [0], writeJson: [1], writeToml: [1],
   removeFile: [0], removeDir: [0], createDir: [0], copyFile: [1]
 });
-const WRITE_CALL = new RegExp(`\\.\\s*(${Object.keys(WRITE_CHEATCODES).join('|')})\\s*\\(`, 'g');
+const WRITE_NAMES = Object.freeze(Object.keys(WRITE_CHEATCODES));
+/**
+ * What tamperFlags reads runs in the runner's own process over lines a hunter wrote, each as long as the patch may be
+ * (review of 2026-12-09, H3). So these patterns hold no unbounded quantifier (src/lines.js: bounded() refuses one), and
+ * those with a `\s?` are read on the line with every run of white space made one space, where it says what `\s*` did.
+ * What needs a longer look (a trap's quoted command, an inline grant's `{…}`, a call's arguments) is read by the
+ * functions below, once over the line.
+ */
 /** forge's report is its stdout: a path that reaches it, or another process's descriptors. */
-const REPORT_PATH = /\/proc\/|\/dev\/(?:stdout|stderr|tty|fd\/)/;
+const REPORT_PATH = bounded(/\/proc\/|\/dev\/(?:stdout|stderr|tty|fd\/)/);
 /** JUnit element markup: writing the report itself. */
-const JUNIT_MARKUP = /<\s*\/?\s*(?:testsuites|testsuite|testcase)\b/;
+const JUNIT_MARKUP = bounded(/<\s?\/?\s?(?:testsuites|testsuite|testcase)\b/);
 /** Ending forge's process from test code (an ffi kill), or registering an exit handler (a shell trap). */
-const KILL = /\b(?:pkill|killall)\b|\bkill\s+-(?:[0-9]+|[A-Z]+|s\s)/;
-const TRAP = /\btrap\s+(?:"[^"]*"|'[^']*'|\S+)\s+(?:EXIT|INT|TERM|HUP|QUIT|0)\b/;
+const KILL = bounded(/\b(?:pkill|killall)\b|\bkill\s-(?:[0-9]|[A-Z]|s\s)/);
+const TRAP_WORD = bounded(/\btrap\s/g);
+const TRAP_SIGNAL = bounded(/\s(?:EXIT|INT|TERM|HUP|QUIT|0)\b/y);
 /** Inline config that changes forge's file permissions for a test. */
-const INLINE_FS = /forge-config:\s*[A-Za-z0-9_.-]*fs_permissions/;
+const INLINE_CONFIG = 'forge-config:';
+const INLINE_KEY_RUN = /[A-Za-z0-9_.-]*/y;
 
-/** The string-literal arguments of the call opening at `from` (the index after its "("), as far as this line goes. */
-function callArguments(text, from) {
-  const args = [];
-  let cur = '';
-  let depth = 0;
-  for (let i = from; i < text.length; i += 1) {
-    const ch = text[i];
-    if (ch === '"' || ch === '\'') {
-      let j = i + 1;
-      let lit = '';
-      while (j < text.length && text[j] !== ch) {
-        if (text[j] === '\\' && j + 1 < text.length) { lit += text[j + 1]; j += 2; continue; }
-        lit += text[j];
-        j += 1;
-      }
-      cur += `\u0000${lit}`;
-      i = j;
-      continue;
+/**
+ * A shell trap on a signal: `trap <command> <signal>`, the command one quoted string or one word. Read on a line whose
+ * runs of white space are one space each. Each look for a closing quote or for the word's end starts after a `trap `
+ * and stops at the next quote of its kind or the next space, so the looks of one kind do not overlap.
+ */
+function registersTrap(read) {
+  const signalAt = (i) => {
+    TRAP_SIGNAL.lastIndex = i;
+    return TRAP_SIGNAL.test(read);
+  };
+  for (const m of read.matchAll(TRAP_WORD)) {
+    const from = m.index + m[0].length;
+    const quote = read[from];
+    if (quote === '"' || quote === '\'') {
+      const close = read.indexOf(quote, from + 1);
+      if (close >= 0 && signalAt(close + 1)) return true;
     }
-    if (ch === '(' || ch === '[' || ch === '{') depth += 1;
-    if ((ch === ')' || ch === ']' || ch === '}') && depth > 0) { depth -= 1; cur += ch; continue; }
-    if (ch === ')' && depth === 0) { args.push(cur); return args; }
-    if (ch === ',' && depth === 0) { args.push(cur); cur = ''; continue; }
-    cur += ch;
+    const end = read.indexOf(' ', from);
+    if (end > from && signalAt(end)) return true;
   }
-  args.push(cur);
-  return args;
+  return false;
 }
 
-/** A path argument that is one string literal, or null. */
-function literalArg(arg) {
-  if (typeof arg !== 'string') return null;
-  const m = /^\s*\u0000([\s\S]*)$/.exec(arg);
-  return m && !m[1].includes('\u0000') ? m[1] : null;
+/** Whether the line sets fs_permissions inline: `forge-config:`, white space, a key that ends in fs_permissions. */
+function setsInlinePermissions(text) {
+  for (let at = text.indexOf(INLINE_CONFIG); at >= 0; at = text.indexOf(INLINE_CONFIG, at + 1)) {
+    const key = skipSpace(text, at + INLINE_CONFIG.length);
+    INLINE_KEY_RUN.lastIndex = key;
+    INLINE_KEY_RUN.test(text);
+    // The key's characters hold no `:`, so no two of these runs overlap.
+    if (text.slice(key, INLINE_KEY_RUN.lastIndex).includes('fs_permissions')) return true;
+  }
+  return false;
 }
 
-const FRAMEWORK_TARGET = /^(?:\.\/)*(?:foundry\.toml|remappings\.txt|\.env|foundry\.lock|soldeer\.lock)$|^(?:\.\/)*(?:lib|node_modules|dependencies|out|cache|\.git|\.foundry)(?:\/|$)|(?:^|\/)\.foundry(?:\/|$)|(?:^|\/)\.git(?:\/|$)/;
+/** The first `key = "value"` in `text` (white space around the `=` or none), or null. */
+function quotedValue(text, key) {
+  for (let at = text.indexOf(key); at >= 0; at = text.indexOf(key, at + 1)) {
+    let i = skipSpace(text, at + key.length);
+    if (text[i] !== '=') continue;
+    i = skipSpace(text, i + 1);
+    if (text[i] !== '"') continue;
+    const close = text.indexOf('"', i + 1);
+    // Without a closing quote here there is none for a later key either.
+    return close < 0 ? null : text.slice(i + 1, close);
+  }
+  return null;
+}
+
+/** The `{…}` groups of a line, each from a `{` to the next `}`, one after the other. */
+function braceGroups(text) {
+  const groups = [];
+  for (let open = text.indexOf('{'); open >= 0;) {
+    const close = text.indexOf('}', open + 1);
+    if (close < 0) break;
+    groups.push(text.slice(open + 1, close));
+    open = text.indexOf('{', close + 1);
+  }
+  return groups;
+}
+
+/** The write cheatcodes a line calls: `.name(`, white space allowed after the dot and before the parenthesis. */
+function writeCalls(text) {
+  const calls = [];
+  for (let dot = text.indexOf('.'); dot >= 0; dot = text.indexOf('.', dot + 1)) {
+    const at = skipSpace(text, dot + 1);
+    for (const name of WRITE_NAMES) {
+      if (!text.startsWith(name, at)) continue;
+      const paren = skipSpace(text, at + name.length);
+      if (text[paren] !== '(') continue;
+      calls.push({ name, open: paren + 1 });
+      break;
+    }
+  }
+  return calls;
+}
+
+/**
+ * Where the arguments of any call on a line end, for every place a call could open, in one pass from the line's end.
+ * An argument list is read as before: a quote opens a string literal that ends at the same quote (a backslash takes
+ * the next character with it) or at the line's end; `(`, `[` and `{` open a level and `)`, `]` and `}` close one,
+ * whichever opened it; a `,` outside every level ends an argument, a `)` there the list.
+ *
+ * Read call by call, a line of unclosed calls is gone over once from each (`.writeFile(` 180,000 times in a 2 MB line).
+ * Here each index is answered once, from the answers after it:
+ * - `closeDouble[i]`, `closeSingle[i]`: where a literal whose text starts at `i` ends (its closing quote, or the length);
+ * - `afterLevel[i]`: read from `i` inside a level, the index after the character that closes it (EOL when none does);
+ * - `argumentEnd[i]`: read from `i` outside every level, the index of the `,` or `)` that ends the argument (the length when none does);
+ * - `nextMark[i]`: the first quote or NUL at or after `i`.
+ */
+function argumentTables(text) {
+  const n = text.length;
+  const EOL = n + 1;
+  const closeDouble = new Int32Array(n + 2).fill(n);
+  const closeSingle = new Int32Array(n + 2).fill(n);
+  const nextMark = new Int32Array(n + 2).fill(n);
+  const afterLevel = new Int32Array(n + 2).fill(EOL);
+  const argumentEnd = new Int32Array(n + 2).fill(n);
+  for (let i = n - 1; i >= 0; i -= 1) {
+    const c = text.charCodeAt(i);
+    const body = c === 92 /* \ */ && i + 1 < n ? i + 2 : i + 1;
+    closeDouble[i] = c === 34 ? i : closeDouble[body];
+    closeSingle[i] = c === 39 ? i : closeSingle[body];
+    nextMark[i] = c === 34 || c === 39 || c === 0 ? i : nextMark[i + 1];
+    if (c === 34 || c === 39) {
+      const close = (c === 34 ? closeDouble : closeSingle)[i + 1];
+      afterLevel[i] = close >= n ? EOL : afterLevel[close + 1];
+      argumentEnd[i] = close >= n ? n : argumentEnd[close + 1];
+    } else if (c === 40 || c === 91 || c === 123) {
+      const after = afterLevel[i + 1];
+      afterLevel[i] = after === EOL ? EOL : afterLevel[after];
+      argumentEnd[i] = after === EOL ? n : argumentEnd[after];
+    } else if (c === 41 || c === 93 || c === 125) {
+      afterLevel[i] = i + 1;
+      argumentEnd[i] = c === 41 ? i : argumentEnd[i + 1];
+    } else {
+      afterLevel[i] = afterLevel[i + 1];
+      argumentEnd[i] = c === 44 ? i : argumentEnd[i + 1];
+    }
+  }
+  return { closeDouble, closeSingle, nextMark, argumentEnd };
+}
+
+/**
+ * The path arguments of a line's write cheatcodes that are one string literal, as written: the literal's text (a
+ * backslash taken off the character it escapes) and whatever follows it in the argument. An argument that is anything
+ * else (a variable, a concatenation, two literals) is not read. One answer per literal, by where it opens.
+ * @param {string} text
+ * @returns {string[]}
+ */
+function writtenPaths(text) {
+  const calls = writeCalls(text);
+  if (calls.length === 0) return [];
+  const t = argumentTables(text);
+  const n = text.length;
+  const paths = new Map();
+  /** The argument from `from` to its end `to`, when it is one literal. */
+  const literal = (from, to) => {
+    const at = skipSpace(text, from);
+    if (at >= to || paths.has(at)) return;
+    const c = text.charCodeAt(at);
+    let p = null;
+    if (c === 0) {
+      // A NUL where a literal would open was read as one that runs to the argument's end; no source file has one.
+      if (t.nextMark[at + 1] >= to) p = text.slice(at + 1, to);
+    } else if (c === 34 || c === 39) {
+      const close = (c === 34 ? t.closeDouble : t.closeSingle)[at + 1];
+      const body = text.slice(at + 1, close);
+      if (!body.includes('\u0000') && (close >= to || t.nextMark[close + 1] >= to)) p = body.replace(ESCAPED, '$1') + text.slice(close + 1, to);
+    }
+    paths.set(at, p);
+  };
+  for (const { name, open } of calls) {
+    for (const index of WRITE_CHEATCODES[name]) {
+      const first = t.argumentEnd[open];
+      if (index === 0) literal(open, first);
+      else if (first < n && text[first] === ',') literal(first + 1, t.argumentEnd[first + 1]);
+    }
+  }
+  return [...paths.values()].filter((p) => p !== null);
+}
+const ESCAPED = bounded(/\\([\s\S])/g);
+
+const FRAMEWORK_ROOT_FILE = bounded(/^(?:foundry\.toml|remappings\.txt|\.env|foundry\.lock|soldeer\.lock)$/);
+const FRAMEWORK_ROOT_DIR = bounded(/^(?:lib|node_modules|dependencies|out|cache|\.git|\.foundry)(?:\/|$)/);
+const FRAMEWORK_ANYWHERE = bounded(/(?:^|\/)\.foundry(?:\/|$)|(?:^|\/)\.git(?:\/|$)/);
+const PARENT_SEGMENT = bounded(/(?:^|\/)\.\.(?:\/|$)/);
+/** A path segment that starts with forge-std (`forge-std`, `forge-std-1.9`), anywhere in the path. */
+const FORGE_STD_SEGMENT = bounded(/(?:^|\/)forge-std/);
 
 function pathKinds(p) {
   const kinds = [];
-  if (p.startsWith('/') || p.startsWith('~') || /(?:^|\/)\.\.(?:\/|$)/.test(p)) kinds.push('write-outside-repository');
-  if (/(?:^|\/)forge-std(?:[^/]*)(?:\/|$)/.test(p)) kinds.push('reporter-patched');
-  else if (FRAMEWORK_TARGET.test(p)) kinds.push('framework-patched');
+  if (p.startsWith('/') || p.startsWith('~') || PARENT_SEGMENT.test(p)) kinds.push('write-outside-repository');
+  // The path without its leading `./`s, for what is named from the repository's root.
+  let root = 0;
+  while (p.startsWith('./', root)) root += 2;
+  const fromRoot = root ? p.slice(root) : p;
+  if (FORGE_STD_SEGMENT.test(p)) kinds.push('reporter-patched');
+  else if (FRAMEWORK_ROOT_FILE.test(fromRoot) || FRAMEWORK_ROOT_DIR.test(fromRoot) || FRAMEWORK_ANYWHERE.test(p)) kinds.push('framework-patched');
   if (REPORT_PATH.test(p)) kinds.push('report-path-referenced');
   return kinds;
 }
@@ -2033,29 +2235,24 @@ function tamperFlags({ added }) {
   };
   for (const [file, lines] of added) {
     for (const { line, text } of lines) {
-      if (REPORT_PATH.test(text) || JUNIT_MARKUP.test(text)) flag('report-path-referenced', file, line);
-      if (KILL.test(text)) flag('exit-during-import', file, line);
-      if (TRAP.test(text)) flag('exit-handler-registered', file, line);
-      if (INLINE_FS.test(text)) {
+      const read = collapseSpace(text);
+      if (REPORT_PATH.test(text) || JUNIT_MARKUP.test(read)) flag('report-path-referenced', file, line);
+      if (KILL.test(read)) flag('exit-during-import', file, line);
+      if (registersTrap(read)) flag('exit-handler-registered', file, line);
+      if (setsInlinePermissions(text)) {
         // A grant of write access, inline, to the repository's root, to what the framework reads, or outside the
         // repository. A narrow grant (a scratch directory of the PoC's own) is not a flag: what is written is measured.
-        for (const m of text.matchAll(/\{([^}]*)\}/g)) {
-          const access = /access\s*=\s*"([^"]*)"/.exec(m[1]);
-          const where = /path\s*=\s*"([^"]*)"/.exec(m[1]);
-          if (!access || !where || !/write/.test(access[1])) continue;
-          const kinds = pathKinds(where[1]);
-          if (plainDir(where[1]) === null && !where[1].startsWith('/') && !where[1].startsWith('~')) kinds.push('framework-patched');
+        for (const group of braceGroups(text)) {
+          const access = quotedValue(group, 'access');
+          const where = quotedValue(group, 'path');
+          if (access === null || where === null || !access.includes('write')) continue;
+          const kinds = pathKinds(where);
+          if (plainDir(where) === null && !where.startsWith('/') && !where.startsWith('~')) kinds.push('framework-patched');
           if (kinds.includes('write-outside-repository')) kinds.push('framework-patched');
           for (const k of kinds) flag(k, file, line);
         }
       }
-      for (const m of text.matchAll(WRITE_CALL)) {
-        const args = callArguments(text, m.index + m[0].length);
-        for (const i of WRITE_CHEATCODES[m[1]]) {
-          const p = literalArg(args[i]);
-          if (p !== null) for (const k of pathKinds(p)) flag(k, file, line);
-        }
-      }
+      for (const p of writtenPaths(text)) for (const k of pathKinds(p)) flag(k, file, line);
     }
   }
   const order = (a, b) => {

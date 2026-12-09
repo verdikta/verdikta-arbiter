@@ -11,7 +11,8 @@ const TOKEN = 'test-token-'.padEnd(48, 'x');
 /** A loaded config on an ephemeral loopback port, rooted in a temp dir. */
 function testConfig(env = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vcr-test-'));
-  const config = loadConfig({ CODE_RUNNER_TOKEN: TOKEN, CODE_RUNNER_RUNTIME: 'runc', ...env }, { root });
+  // No wait for a taken slot unless a test asks for one: a test that fills the slots expects its refusal at once.
+  const config = loadConfig({ CODE_RUNNER_TOKEN: TOKEN, CODE_RUNNER_RUNTIME: 'runc', CODE_RUNNER_SLOT_WAIT_SECONDS: '0', ...env }, { root });
   if (!env.CODE_RUNNER_SOCKET) config.listen = { host: '127.0.0.1', port: 0 };
   config.gcIntervalMs = 0;
   return config;

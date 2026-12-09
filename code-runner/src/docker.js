@@ -25,10 +25,25 @@ const PASS_THROUGH = ['PATH', 'HOME', 'DOCKER_TLS_VERIFY', 'DOCKER_CERT_PATH'];
 /** Control commands (inspect, info, ps, rm) never need more than this. */
 const CONTROL_OUTPUT_BYTES = 1024 * 1024;
 
-const UNREACHABLE = /Cannot connect to the Docker daemon|error during connect|permission denied while trying to connect to the Docker daemon|dial unix .*: connect:/i;
+const UNREACHABLE = /Cannot connect to the Docker daemon|error during connect|permission denied while trying to connect to the Docker daemon/i;
+/** `dial unix <socket>: connect: …`, on one line. */
+const DIAL = /dial unix /i;
+const CONNECT = /: connect:/i;
+const LINE_END = /[\n\r\u2028\u2029]/;
 
+/**
+ * Whether the docker CLI's stderr says the daemon could not be reached. A pull's stderr carries what a registry
+ * answered, up to CONTROL_OUTPUT_BYTES, so the last form is read line by line and not as `dial unix .*: connect:`,
+ * which goes to the line's end once from each `dial unix ` (review of 2026-12-09, H3).
+ */
 function isUnreachableText(text) {
-  return UNREACHABLE.test(text || '');
+  const s = text || '';
+  if (UNREACHABLE.test(s)) return true;
+  if (!DIAL.test(s)) return false;
+  return s.split(LINE_END).some((line) => {
+    const at = line.search(DIAL);
+    return at >= 0 && CONNECT.test(line.slice(at + 'dial unix '.length));
+  });
 }
 
 function dockerChildEnv({ baseEnv = process.env, dockerHost = null, dockerConfigDir }) {

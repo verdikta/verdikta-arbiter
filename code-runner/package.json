@@ -11,7 +11,7 @@
   },
   "scripts": {
     "start": "node src/index.js",
-    "test": "node --test --test-timeout=60000 test/unit/",
+    "test": "node --test --test-timeout=60000 test/unit/*.test.js",
     "test:docker": "node --test --test-concurrency=1 --test-timeout=1800000 test/docker/",
     "calibration": "node calibration/run.js",
     "conformance": "node conformance/run.js",

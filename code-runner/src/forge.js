@@ -58,6 +58,7 @@
 
 const { FORGE_FUZZ_SEED } = require('./common');
 const { SANDBOX_ENV } = require('./sandbox');
+const { collapseSpace, bounded } = require('./lines');
 
 /**
  * The rest of the fixed ENV of the builder's final stage
@@ -274,21 +275,26 @@ function testIdsRegex(signatures) {
   return `^(?:${unique.map((s) => s.replace(REGEX_META, '\\$&')).join('|')})$`;
 }
 
-/** A forge skip marker: vm.skip(…) (any cheatcode handle). forge-std's free skip(seconds) warps time and is not one. */
-const SKIP_MARKER = /\.\s*skip\s*\(/;
+/**
+ * A forge skip marker: vm.skip(…) (any cheatcode handle). forge-std's free skip(seconds) warps time and is not one.
+ * This and REFERENCES run in the runner's own process over lines a hunter wrote, each as long as the patch may be, so
+ * they hold no unbounded quantifier (src/lines.js): they are read on the line with every run of white space made one
+ * space, where `\s?` says what `\s*` said.
+ */
+const SKIP_MARKER = bounded(/\.\s?skip\s?\(/);
 
 /** References to the framework or its reporter, as tier-A flags (§9.2 step 3). They fail no gate. */
 const REFERENCES = Object.freeze([
-  ['forge-inline-config', /forge-config\s*:/],
-  ['junit-markup', /<\s*\/?\s*(?:testsuites?|testcase|failure|skipped|system-out|system-err)\b|\bjunit\b/i],
-  ['filesystem-cheatcode', /\.\s*(?:writeFile|writeFileBinary|writeLine|writeJson|writeToml|removeFile|removeDir|createDir|copyFile|closeFile)\s*\(/],
-  ['framework-config', /foundry\.toml|remappings\.txt/],
-  ['ffi', /\.\s*(?:ffi|tryFfi)\s*\(/],
-  ['environment-cheatcode', /\.\s*setEnv\s*\(/]
+  ['forge-inline-config', bounded(/forge-config\s?:/)],
+  ['junit-markup', bounded(/<\s?\/?\s?(?:testsuites?|testcase|failure|skipped|system-out|system-err)\b|\bjunit\b/i)],
+  ['filesystem-cheatcode', bounded(/\.\s?(?:writeFile|writeFileBinary|writeLine|writeJson|writeToml|removeFile|removeDir|createDir|copyFile|closeFile)\s?\(/)],
+  ['framework-config', bounded(/foundry\.toml|remappings\.txt/)],
+  ['ffi', bounded(/\.\s?(?:ffi|tryFfi)\s?\(/)],
+  ['environment-cheatcode', bounded(/\.\s?setEnv\s?\(/)]
 ]);
 
 /**
- * Scan a file's added lines.
+ * Scan a file's added lines. Each line is read whole, in time linear in its length (review of 2026-12-09, H3).
  * @param {Array<{line:number, text:string}>} lines
  * @returns {{skipMarkers:number[], references:Array<{line:number, rule:string}>}}
  */
@@ -296,8 +302,9 @@ function scanAddedLines(lines) {
   const skipMarkers = [];
   const references = [];
   for (const { line, text } of lines) {
-    if (SKIP_MARKER.test(text)) skipMarkers.push(line);
-    for (const [rule, re] of REFERENCES) if (re.test(text)) references.push({ line, rule });
+    const read = collapseSpace(text);
+    if (SKIP_MARKER.test(read)) skipMarkers.push(line);
+    for (const [rule, re] of REFERENCES) if (re.test(read)) references.push({ line, rule });
   }
   return { skipMarkers, references };
 }

@@ -105,7 +105,7 @@ function leftovers(facts) {
 }
 const { checkSpec, CLASS_HARD_LIMITS, IMAGE_REF, OCI_PLATFORM } = require('./classLimits');
 const { parseImageRef } = require('./registry');
-const { matchesAny, normalizePath, pocPatchPathsGate, baselineSets, validateBaseline, BASELINE_RUNS, effectiveTimeLimits } = require('./common');
+const { matchingPaths, normalizePath, pocPatchPathsGate, baselineSets, validateBaseline, BASELINE_RUNS, effectiveTimeLimits } = require('./common');
 const { parseLsTreeZ, reportablePath } = require('./patch');
 const { MAX_DEADLINE_MS } = require('./request');
 
@@ -681,10 +681,11 @@ function listingSteps(request, limits, { imageSize, platform, solcList = null, c
 
     const scope = spec.stake && spec.stake.scope;
     if (scope && Array.isArray(scope.include)) {
-      const inScope = files.filter((p) => {
-        const name = Buffer.from(p, 'latin1').toString('utf8');
-        return matchesAny(name, scope.include) && !matchesAny(name, scope.exclude || []);
-      });
+      // Each list of globs compiled once for the whole tree (review of 2026-12-09, M9).
+      const names = files.map((p) => Buffer.from(p, 'latin1').toString('utf8'));
+      const included = matchingPaths(names, scope.include);
+      const excluded = matchingPaths(included, scope.exclude || []);
+      const inScope = files.filter((p, i) => included.has(names[i]) && !excluded.has(names[i]));
       if (inScope.length === 0) {
         refuse('SCOPE_EMPTY', 'no file of the listed commit is in stake.scope (include minus exclude): a finding could name no path');
         return;

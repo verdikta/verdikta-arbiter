@@ -37,9 +37,16 @@
  *
  * The rule is for the hunter tool to follow (P5): name the test, quote the
  * message forge prints.
+ *
+ * A failure message is as long as the hunter's test makes it (megabytes), and
+ * this runs in the runner's own process. So each message is put in its
+ * compared form once, and the quoted fragments are looked for in one pass over
+ * it, all at once (fragmentFinder): the time is the messages' length plus the
+ * observable's, where it was their product (review of 2026-12-09).
  */
 
 const { TEST_FUNCTION_PREFIXES } = require('./forge');
+const { trimEndChar } = require('./lines');
 
 const IDENTIFIER = /[A-Za-z_$][A-Za-z0-9_$]*/g;
 const QUOTED = /"([^"]*)"/g;
@@ -58,11 +65,69 @@ function identifiers(text) {
 
 /** The identifiers `poc.command` spells: one ending in `$` is also what comes before it, a regex's end. */
 function commandIdentifiers(command) {
-  return identifiers(command).flatMap((t) => (t.endsWith('$') ? [t, t.replace(/\$+$/, '')] : [t]));
+  return identifiers(command).flatMap((t) => (t.endsWith('$') ? [t, trimEndChar(t, '$')] : [t]));
 }
 
 function squash(text) {
   return String(text).replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Which of `fragments` a text holds, in one pass over the text (Aho and Corasick's automaton): what
+ * `fragments.map((f) => text.includes(f))` says, without reading the text once per fragment.
+ * @param {string[]} fragments - distinct, none empty
+ * @returns {function(string): Set<number>} the indexes of the fragments in a text
+ */
+function fragmentFinder(fragments) {
+  /** The trie: per node its edges, the fragments that end there, where to go on when no edge fits, and the nearest shorter ending. */
+  const edges = [new Map()];
+  const ends = [[]];
+  const fallback = [0];
+  const shorter = [0];
+  fragments.forEach((f, id) => {
+    let node = 0;
+    for (let i = 0; i < f.length; i += 1) {
+      const c = f.charCodeAt(i);
+      let to = edges[node].get(c);
+      if (to === undefined) {
+        to = edges.push(new Map()) - 1;
+        ends.push([]);
+        fallback.push(0);
+        shorter.push(0);
+        edges[node].set(c, to);
+      }
+      node = to;
+    }
+    ends[node].push(id);
+  });
+  const queue = [...edges[0].values()];
+  for (let head = 0; head < queue.length; head += 1) {
+    const node = queue[head];
+    for (const [c, to] of edges[node]) {
+      let f = fallback[node];
+      while (f !== 0 && !edges[f].has(c)) f = fallback[f];
+      const target = edges[f].get(c);
+      fallback[to] = target === undefined || target === to ? 0 : target;
+      shorter[to] = ends[fallback[to]].length ? fallback[to] : shorter[fallback[to]];
+      queue.push(to);
+    }
+  }
+  return (text) => {
+    const found = new Set();
+    const visited = new Uint8Array(edges.length);
+    let node = 0;
+    for (let i = 0; i < text.length && found.size < fragments.length; i += 1) {
+      const c = text.charCodeAt(i);
+      while (node !== 0 && !edges[node].has(c)) node = fallback[node];
+      node = edges[node].get(c) || 0;
+      // Every fragment that ends here; a node already visited has given its own and its shorter ones.
+      for (let at = ends[node].length ? node : shorter[node]; at !== 0 && visited[at] === 0; at = shorter[at]) {
+        visited[at] = 1;
+        for (const id of ends[at]) found.add(id);
+      }
+    }
+    return found;
+  };
 }
 
 function listNames(names) {
@@ -100,27 +165,40 @@ function claimedObservable({ finding, tests, knownNames }) {
   const other = named.filter((n) => !added.has(n));
   if (other.length) return fail(`finding.json names ${other[0]}, which is not a test the patch added that failed`, named);
   const namedTests = named.flatMap((n) => added.get(n));
-  // Each run's message in both forms: forge's whole message, and the report's.
-  const forms = (t) => [t.messages, t.recorded || t.messages].map((list) => list.map((m) => (typeof m === 'string' ? squash(m) : null)));
-  const fragments = [...observable.matchAll(QUOTED)].map((m) => squash(m[1])).filter((f) => f !== '');
+  const quoted = [...observable.matchAll(QUOTED)].map((m) => squash(m[1])).filter((f) => f !== '');
+  const fragments = [...new Set(quoted)];
+  const find = fragments.length ? fragmentFinder(fragments) : null;
+  // Each run's message in both forms: forge's whole message, and the report's. Each distinct message is squashed and
+  // searched once, whatever the number of runs, forms and fragments.
+  const read = new Map();
+  const form = (m) => {
+    if (typeof m !== 'string') return null;
+    if (!read.has(m)) {
+      const text = squash(m);
+      read.set(m, { text, found: find ? find(text) : null });
+    }
+    return read.get(m);
+  };
+  const forms = new Map(namedTests.map((t) => [t, [t.messages, t.recorded || t.messages].map((list) => list.map(form))]));
   const who = named.join(', ');
   if (fragments.length) {
-    for (const f of fragments) {
-      const seen = namedTests.some((t) => forms(t).some((ms) => ms.every((m) => m !== null && m.includes(f))));
+    for (const f of quoted) {
+      const id = fragments.indexOf(f);
+      const seen = namedTests.some((t) => forms.get(t).some((ms) => ms.every((m) => m !== null && m.found.has(id))));
       if (!seen) return fail(`"${f.slice(0, 300)}" is not in the recorded failure of ${who} on every run`, named);
     }
     return { status: 'pass', detail: `finding.json names ${who}; each quoted observable is in its recorded failure on every run`, named };
   }
   const plain = squash(observable);
   for (const t of namedTests) {
-    for (const ms of forms(t)) {
-      if (ms[0] !== null && ms[0] !== '' && ms.every((m) => m === ms[0]) && plain.includes(ms[0])) {
+    for (const ms of forms.get(t)) {
+      if (ms[0] !== null && ms[0].text !== '' && ms.every((m) => m !== null && m.text === ms[0].text) && plain.includes(ms[0].text)) {
         return { status: 'pass', detail: `finding.json names ${who}; its recorded failure is in the observable`, named };
       }
     }
   }
-  const first = namedTests[0] ? forms(namedTests[0])[1][0] : null;
-  return fail(`poc.observable quotes no failure text, and the recorded failure of ${who}${first ? ` ("${first.slice(0, 300)}")` : ''} is not in it`, named);
+  const first = namedTests[0] ? forms.get(namedTests[0])[1][0] : null;
+  return fail(`poc.observable quotes no failure text, and the recorded failure of ${who}${first && first.text ? ` ("${first.text.slice(0, 300)}")` : ''} is not in it`, named);
 }
 
-module.exports = { claimedObservable, functionName };
+module.exports = { claimedObservable, functionName, fragmentFinder };

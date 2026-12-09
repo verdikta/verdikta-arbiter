@@ -56,7 +56,7 @@
 
 const { ABSTAIN, Abstain, RequesterError } = require('./result');
 const { Prefix } = require('./capture');
-const { matchesAny, pocPatchPathsGate, REPORT_LIMITS, REPORT_MAX_TEST_ID, REPORT_MAX_REGRESSIONS, POC_RUNS } = require('./common');
+const { matchingPaths, pocPatchPathsGate, REPORT_LIMITS, REPORT_MAX_TEST_ID, REPORT_MAX_REGRESSIONS, POC_RUNS } = require('./common');
 const { git, COMMIT_ENV, COMMIT_MESSAGE } = require('./git');
 const { forceCheckout, IMAGE_CHECKOUT, NEUTRAL_ATTRIBUTES } = require('./checkout');
 const forge = require('./forge');
@@ -417,7 +417,10 @@ async function resetProtected(ctx, prepared, protectedGlobs) {
   // Each path is latin1 (one char per byte). The glob is matched on the path's UTF-8 decoding, so a UTF-8 filename
   // matches the same way the path gate (testPathsOnly) matches it (R23-F1); the literal pathspec is written back as
   // the original bytes (R22-F1). A non-UTF-8 byte decodes to U+FFFD in both, so they still agree.
-  const protectedFiles = protectedGlobs.length ? all.filter((p) => matchesAny(Buffer.from(p, 'latin1').toString('utf8'), protectedGlobs)) : [];
+  // The globs are compiled once for the whole tree, not once per file (review of 2026-12-09, M9).
+  const names = protectedGlobs.length ? all.map((p) => Buffer.from(p, 'latin1').toString('utf8')) : [];
+  const matched = matchingPaths(names, protectedGlobs);
+  const protectedFiles = matched.size ? all.filter((p, i) => matched.has(names[i])) : [];
   if (protectedFiles.length) {
     const reset = await ctx.exec(git(['checkout', prepared, '--pathspec-from-file=-', '--pathspec-file-nul'], { env: { GIT_LITERAL_PATHSPECS: '1' } }), {
       name: 'reset:protected', timeoutMs: GIT_TIMEOUT_MS, stdin: Buffer.from(protectedFiles.join('\0'), 'latin1')
@@ -637,7 +640,8 @@ function claimSession(request, limits, { adopt = null } = {}) {
     ctx.fact('testPaths', { tier: 'A', outside: capped(outside, MAX_PATHS), protected: capped(prot, MAX_PATHS), unreportable: capped(unreportable, MAX_PATHS) });
 
     // Tier-A flags (§9.2 step 3), as plain repository paths under paths.tests.
-    const inTests = (p) => reportablePath(p) && matchesAny(p, testGlobs);
+    const underTests = matchingPaths([...added.keys(), ...paths].filter(reportablePath), testGlobs);
+    const inTests = (p) => underTests.has(p);
     const skipFiles = [];
     const references = [];
     for (const [file, lines] of added) {

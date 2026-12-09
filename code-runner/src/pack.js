@@ -66,7 +66,7 @@ const { ABSTAIN, Abstain, RequesterError } = require('./result');
 const { parseLsTreeZ } = require('./patch');
 const { KIND } = require('./objects');
 
-const { getCodeClass, canonicalJson, matchesAny, splitByStakeScope, CONTEXT_PACK_TIERS, STAKE_DOCUMENT_LIMITS } = common;
+const { getCodeClass, canonicalJson, matchesAny, matchingPaths, plainRepoPath, splitByStakeScope, CONTEXT_PACK_TIERS, STAKE_DOCUMENT_LIMITS } = common;
 
 const PACK_VERSION = 1;
 const PACK_SCHEMA = 'verdikta.context-pack/1';
@@ -697,6 +697,36 @@ async function gatherCallSites(ctx, listed, added, keep) {
 }
 
 /**
+ * Whether a path's call sites belong in the pack: in what the stake covers; without a scope, in anything but the tests
+ * and the framework's own paths. The listed commit's own files are answered in one pass, the globs compiled once for
+ * all of them (review of 2026-12-09, M9: git grep names a path per matching line, and each was asked alone, compiling
+ * every glob again); a path beyond them (a submodule's file) is asked alone, as before, once.
+ * @param {object} spec
+ * @param {Array<{path:string}>} [listedFiles] - the listed commit's own entries, paths as byte strings
+ * @returns {function(string): boolean}
+ */
+function callSiteFilter(spec, listedFiles) {
+  const scope = spec.stake && spec.stake.scope ? spec.stake.scope : null;
+  const skip = [...(spec.paths.tests || []), ...(spec.paths.protected || [])];
+  const allowed = new Map();
+  if (Array.isArray(listedFiles)) {
+    const paths = listedFiles.map((e) => Buffer.from(e.path, 'latin1').toString('utf8'));
+    if (scope) {
+      // splitByStakeScope answers with a path's plain form; a path without one is out of scope.
+      const inScope = new Set(splitByStakeScope(paths, scope).inScope);
+      for (const p of paths) allowed.set(p, inScope.has(plainRepoPath(p)));
+    } else {
+      const skipped = matchingPaths(paths, skip);
+      for (const p of paths) allowed.set(p, !skipped.has(p));
+    }
+  }
+  return (p) => {
+    if (!allowed.has(p)) allowed.set(p, scope ? splitByStakeScope([p], scope).inScope.length === 1 : !matchesAny(p, skip));
+    return allowed.get(p);
+  };
+}
+
+/**
  * The pack's reads from the sandbox, while no claim code has run.
  * @param {object} ctx
  * @param {object} o
@@ -728,13 +758,7 @@ async function gatherPackInputs(ctx, { request, listed, poc, touched, added, lis
     ? await gatherDocuments(ctx, { commit: listed, stake: spec.stake, affectedPaths: named, listedFiles, chosen })
     : null;
 
-  // Call sites in what the stake covers; without a scope, in anything but the tests and the framework's own paths.
-  const skip = [...(spec.paths.tests || []), ...(spec.paths.protected || [])];
-  const allowed = new Map();
-  const keep = (p) => {
-    if (!allowed.has(p)) allowed.set(p, scope ? splitByStakeScope([p], scope).inScope.length === 1 : !matchesAny(p, skip));
-    return allowed.get(p);
-  };
+  const keep = callSiteFilter(spec, listedFiles);
   const callSites = await gatherCallSites(ctx, listed, added || new Map(), keep);
 
   const tree = await read(ctx, 'pack:tree', ['ls-tree', '-r', '-z', '--full-tree', '--name-only', '--end-of-options', listed], { max: TREE_MAX_BYTES });
@@ -992,6 +1016,6 @@ function assemblePack({ request, inputs, codeClass = request.codeClass || 'code-
 }
 
 module.exports = {
-  gatherPackInputs, assemblePack, chooseDocuments, affectedPathsOf, packTokens, symbolsOf, scanSymbols, summaryOf, summaryLine, shallowTree, Tally, BlobSink, GrepSink, DocumentSink,
+  gatherPackInputs, callSiteFilter, assemblePack, chooseDocuments, affectedPathsOf, packTokens, symbolsOf, scanSymbols, summaryOf, summaryLine, shallowTree, Tally, BlobSink, GrepSink, DocumentSink,
   namesDocuments, TIER_NAMES, TIERS, FACT_REASONS, LOSS_REASONS, BYTES_PER_TOKEN, FILE_OVERHEAD_BYTES, MANIFEST_RESERVE_BYTES, DOCUMENTS_MANIFEST_RESERVE_BYTES
 };

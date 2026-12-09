@@ -209,3 +209,88 @@ test('A3d: a finding with no text to read still fails closed', () => {
   assert.equal(claimedObservable({ finding: { poc: { observable: OBSERVABLE } }, tests, knownNames: BASELINE }).status, 'pass');
   assert.equal(claimedObservable({ finding: { poc: { command: 42, observable: OBSERVABLE } }, tests, knownNames: BASELINE }).status, 'pass');
 });
+
+// ------------------------------------------------------------------ review of 2026-12-09: the time it takes
+
+/** The gate's decision on the quoted fragments and the plain message as it was written before: once over each message per fragment. */
+function decidedBefore({ observable, tests: namedTests }) {
+  const squash = (text) => String(text).replace(/\s+/g, ' ').trim();
+  const forms = (t) => [t.messages, t.recorded || t.messages].map((list) => list.map((m) => (typeof m === 'string' ? squash(m) : null)));
+  const fragments = [...observable.matchAll(/"([^"]*)"/g)].map((m) => squash(m[1])).filter((f) => f !== '');
+  if (fragments.length) {
+    for (const f of fragments) {
+      if (!namedTests.some((t) => forms(t).some((ms) => ms.every((m) => m !== null && m.includes(f))))) return `fail: ${f}`;
+    }
+    return 'pass';
+  }
+  const plain = squash(observable);
+  return namedTests.some((t) => forms(t).some((ms) => ms[0] !== null && ms[0] !== '' && ms.every((m) => m === ms[0]) && plain.includes(ms[0]))) ? 'pass' : 'fail';
+}
+
+test('fragmentFinder finds in one pass what includes finds fragment by fragment', () => {
+  const { fragmentFinder } = require('../../src/observable');
+  let a = 20261209;
+  const next = () => { a = (Math.imul(a, 1103515245) + 12345) >>> 0; return a / 4294967296; };
+  const word = (max, letters = 'ab c') => Array.from({ length: 1 + Math.floor(next() * max) }, () => letters[Math.floor(next() * letters.length)]).join('');
+  for (let round = 0; round < 3000; round += 1) {
+    const fragments = [...new Set(Array.from({ length: 1 + Math.floor(next() * 8) }, () => word(5)))];
+    const text = word(40);
+    assert.deepEqual([...fragmentFinder(fragments)(text)].sort(), fragments.map((f, i) => (text.includes(f) ? i : -1)).filter((i) => i >= 0), JSON.stringify({ fragments, text }));
+  }
+  // A fragment inside another, at its start, its end and its middle; one that is the whole text; one that overlaps itself.
+  const nested = ['abcab', 'ab', 'bca', 'cab', 'b', 'abcabc', 'aa', 'aaa'];
+  for (const text of ['abcab', 'xabcabx', 'abcabc', 'aaaa', 'aba', '']) {
+    assert.deepEqual([...fragmentFinder(nested)(text)].sort(), nested.map((f, i) => (text.includes(f) ? i : -1)).filter((i) => i >= 0), text);
+  }
+});
+
+test('the gate decides as it did, whatever the fragments and the runs\' messages are', () => {
+  let a = 7;
+  const next = () => { a = (Math.imul(a, 1103515245) + 12345) >>> 0; return a / 4294967296; };
+  const pick = (list) => list[Math.floor(next() * list.length)];
+  const MESSAGES = ['vault drained', 'vault  drained', 'vault\ndrained: 1 != 2', 'balance: 1 != 2', '', null, 'x', ' vault drained '];
+  const QUOTES = ['"vault drained"', '"drained"', '"1 != 2"', '"vault   drained"', '""', '" "', '"nothing like it"', '"x"', 'vault drained', 'x', '"unclosed'];
+  for (let round = 0; round < 4000; round += 1) {
+    const runs = () => (next() < 0.6 ? Array(3).fill(pick(MESSAGES)) : [pick(MESSAGES), pick(MESSAGES), pick(MESSAGES)]);
+    const added = Array.from({ length: 1 + Math.floor(next() * 2) }, (_, i) => {
+      const t = { id: `test/E.t.sol > E > test_${i}()`, messages: runs() };
+      if (next() < 0.5) t.recorded = next() < 0.5 ? t.messages.map((m) => (m === null ? null : m.slice(0, 8))) : runs();
+      return t;
+    });
+    const observable = `test_0 ${added.length > 1 && next() < 0.5 ? 'test_1 ' : ''}${Array.from({ length: Math.floor(next() * 4) }, () => pick(QUOTES)).join(' and ')}`;
+    const r = claimedObservable({ finding: { poc: { command: 'forge test', observable } }, tests: added, knownNames: [] });
+    const namedTests = added.filter((t) => r.named.includes(functionName(t.id)));
+    const before = decidedBefore({ observable, tests: namedTests });
+    assert.equal(r.status, before.startsWith('pass') ? 'pass' : 'fail', JSON.stringify({ observable, added }));
+    if (before.startsWith('fail: ')) assert.ok(r.detail.startsWith(`"${before.slice(6)}" is not in the recorded failure`), `${r.detail} / ${before}`);
+  }
+});
+
+test('megabytes of failure message and an observable of quoted fragments are read in a small time (it was their product)', () => {
+  const timed = (fn) => { const t0 = process.hrtime.bigint(); const value = fn(); return { value, ms: Number(process.hrtime.bigint() - t0) / 1e6 }; };
+  const mib = 2 * 1024 * 1024;
+  const id = 'test/P.t.sol > P > test_x()';
+  // The review's shape: 248 one-character fragments, three runs of a 2 MiB message. It took 55 s.
+  const spaced = 'a '.repeat(mib / 2);
+  const first = timed(() => claimedObservable({
+    finding: { poc: { command: 'x', observable: `test_x ${'"a" '.repeat(248)}` } },
+    tests: [{ id, messages: [spaced, spaced, spaced], recorded: [spaced.slice(0, 2000), spaced.slice(0, 2000), spaced.slice(0, 2000)] }], knownNames: ['test_x']
+  }));
+  assert.equal(first.value.status, 'pass', first.value.detail);
+  // The worst for a search: 140 distinct fragments, each found only at the message's very end, in each run's own copy of the message.
+  const fragments = Array.from({ length: 140 }, (_, i) => `z${i.toString(36)}y`);
+  const copies = [0, 1, 2].map(() => `${'z'.repeat(mib - 800)}${fragments.join('')}`);
+  const last = timed(() => claimedObservable({
+    finding: { poc: { command: 'x', observable: `test_x ${fragments.map((f) => `"${f}"`).join('')}`.slice(0, 1000) } },
+    tests: [{ id, messages: copies, recorded: copies.map((m) => m.slice(0, 2000)) }], knownNames: ['test_x']
+  }));
+  assert.equal(last.value.status, 'pass', last.value.detail);
+  // And one that is nowhere: the answer names it.
+  const missing = timed(() => claimedObservable({
+    finding: { poc: { command: 'x', observable: 'test_x "zzzzzzzzq"' } },
+    tests: [{ id, messages: copies }], knownNames: ['test_x']
+  }));
+  assert.equal(missing.value.status, 'fail');
+  assert.match(missing.value.detail, /^"zzzzzzzzq" is not in the recorded failure of test_x on every run$/);
+  for (const t of [first, last, missing]) assert.ok(t.ms < 5000, `${Math.round(t.ms)} ms`);
+});
