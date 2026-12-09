@@ -73,6 +73,26 @@ describe('GET /version', () => {
     expect(res.body.service).toBe('verdikta-external-adapter');
     expect(res.body.codeReview).toMatchObject({ trust: 'dev', ready: true });
   });
+
+  // Review 2026-12-09: the endpoint has no credential and the adapter listens on every interface
+  // (the Chainlink container reaches it over the host's address). The detail is for the host's own tools.
+  it('gives a caller from another host liveness only: no versions, counters or settings', async () => {
+    loadCodeReviewConfig(DEV_ENV);
+    const res = await supertest(createApp({ isLocalPeer: () => false })).get('/version');
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ service: 'verdikta-external-adapter', status: 'ok' });
+  });
+
+  it('tells a local caller by the socket\'s address, never by a header', () => {
+    const { isLocalPeer } = require('../app');
+    for (const remoteAddress of ['127.0.0.1', '127.8.0.3', '::1', '::ffff:127.0.0.1']) {
+      expect(isLocalPeer({ socket: { remoteAddress } })).toBe(true);
+    }
+    for (const remoteAddress of ['172.17.0.2', '::ffff:172.17.0.2', '10.0.0.5', '203.0.113.9', '2001:db8::1', '1270.0.0.1', '', undefined]) {
+      expect(isLocalPeer({ socket: { remoteAddress }, headers: { 'x-forwarded-for': '127.0.0.1' } })).toBe(false);
+    }
+    expect(isLocalPeer({})).toBe(false);
+  });
 });
 
 describe('POST /evaluate', () => {

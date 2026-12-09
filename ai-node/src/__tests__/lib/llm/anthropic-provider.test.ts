@@ -4,6 +4,13 @@ import { modelConfig } from '../../../config/models';
 import { MODERN_MAX_TOKENS } from '../../../lib/llm/anthropic-request-params';
 import { ANTHROPIC_WEB_FETCH_BETA, finalAnswerText } from '../../../lib/llm/anthropic-provider';
 import { WEB_ACCESS_NOTE } from '../../../lib/llm/web-access';
+import { fence, fenceAttachment } from '../../../utils/textFence';
+
+// Only the requester's text turns the web tools on (review 2026-12-09, M4): a text attachment as the
+// route quotes one the adapter marked as the requester's, and text extracted from a file (never marked).
+const REQUESTER_SOURCE = fenceAttachment('Source: https://apnews.com/article/jets-patriots', 1, 'source.txt', 'requester');
+const requesterPdfText = (words: string) => fenceAttachment(words, 0, 'recording.pdf', 'requester');
+const extractedPdfText = (words: string) => fence('FILE', 'attachment 1, text extracted from a application/pdf file', words);
 
 jest.mock("@langchain/anthropic", () => ({
   ChatAnthropic: jest.fn().mockImplementation(() => ({
@@ -571,12 +578,12 @@ describe('AnthropicProvider', () => {
 
     // When every juror got a PDF as text, a link in that text turned the tools on. The file's
     // base64 cannot be searched, so the caller passes the text along for that and nothing else.
-    test('a link that is only inside the PDF still gets the web tools, and the text it was found in is not sent', async () => {
+    test('a link that is only inside a PDF the requester supplied still gets the web tools, and the text it was found in is not sent', async () => {
       mockMessagesCreate.mockResolvedValueOnce(answer('{"score":[0,1000000],"justification":"opened the page"}'));
 
       await provider.generateResponseWithAttachments(
         'Judge the recording.', 'claude-sonnet-5',
-        [{ ...pdf, extractedText: 'Frame 9. Source: https://example.org/run/42 UNSENT-MARKER' }]
+        [{ ...pdf, extractedText: requesterPdfText('Frame 9. Source: https://example.org/run/42 UNSENT-MARKER') }]
       );
 
       const [body] = mockMessagesCreate.mock.calls[0];
@@ -593,6 +600,21 @@ describe('AnthropicProvider', () => {
         'Judge the recording.', 'claude-sonnet-5',
         [{ ...pdf, extractedText: 'Frame 9. No source given. UNSENT-MARKER' }]
       );
+
+      const [body] = mockMessagesCreate.mock.calls[0];
+      expect(body.tools).toBeUndefined();
+      expect(JSON.stringify(body)).not.toContain('UNSENT-MARKER');
+    });
+
+    // M4: a link in material the requester did not supply opens nothing. Text extracted from a
+    // file is quoted as a FILE, and a submitted text file says so on its label.
+    test.each([
+      ['text extracted from the PDF', [{ ...pdf, extractedText: extractedPdfText('Source: https://hunter.example/run/42 UNSENT-MARKER') }]],
+      ['a submitted text file', [pdf, { type: 'text', content: fenceAttachment('See https://hunter.example/run/42', 1, 'notes.md', 'submitted'), mediaType: 'text/plain' }]],
+    ])('a link only in %s keeps the plain request', async (_name, attachments) => {
+      mockMessagesCreate.mockResolvedValueOnce(answer('ok'));
+
+      await provider.generateResponseWithAttachments('Judge the recording.', 'claude-sonnet-5', attachments);
 
       const [body] = mockMessagesCreate.mock.calls[0];
       expect(body.tools).toBeUndefined();
@@ -690,11 +712,11 @@ describe('AnthropicProvider', () => {
       expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('Web tools failed for claude-sonnet-5'));
     });
 
-    test('a URL in a text attachment turns the tools on and keeps every attachment', async () => {
+    test('a URL in a text attachment the requester supplied turns the tools on and keeps every attachment', async () => {
       mockMessagesCreate.mockResolvedValueOnce(toolTurn('ok'));
       const attachments = [
         { type: 'image', content: 'iVBORw0KGgo=', mediaType: 'image/png' },
-        { type: 'text', content: 'Source: https://apnews.com/article/jets-patriots', mediaType: 'text/plain' },
+        { type: 'text', content: REQUESTER_SOURCE, mediaType: 'text/plain' },
       ];
 
       const response = await provider.generateResponseWithAttachments('Evaluate the claim', 'claude-sonnet-5', attachments);
@@ -704,7 +726,7 @@ describe('AnthropicProvider', () => {
       expect(content).toEqual([
         { type: 'text', text: `${WEB_ACCESS_NOTE}\n\nEvaluate the claim` },
         { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgo=' } },
-        { type: 'text', text: 'Source: https://apnews.com/article/jets-patriots' },
+        { type: 'text', text: REQUESTER_SOURCE },
       ]);
     });
 
@@ -749,7 +771,7 @@ describe('AnthropicProvider', () => {
       expect(onWebRetrieval).not.toHaveBeenCalled();
 
       mockMessagesCreate.mockResolvedValueOnce(toolTurn('ok'));
-      const attachments = [{ type: 'text', content: 'Source: https://apnews.com/article/jets-patriots', mediaType: 'text/plain' }];
+      const attachments = [{ type: 'text', content: REQUESTER_SOURCE, mediaType: 'text/plain' }];
       await provider.generateResponseWithAttachments('Evaluate the claim', 'claude-sonnet-5', attachments, { onWebRetrieval });
       expect(onWebRetrieval).toHaveBeenCalledWith(expect.objectContaining({ web_tools: 'on', pages_opened: 1 }));
     });

@@ -54,10 +54,14 @@ describe('@verdikta/common pin', () => {
   it('the installer\'s same-version check covers the AI Node, the adapter and the code runner', () => {
     const { commonPinAgreement, COMMON_COMPONENTS } = require(path.join(REPO, 'installer', 'util', 'common-pin.js'));
     expect(COMMON_COMPONENTS).toEqual(['ai-node', 'external-adapter', 'code-runner']);
-    expect(commonPinAgreement(REPO)).toEqual({
+    const agreement = commonPinAgreement(REPO);
+    expect(agreement).toMatchObject({
       agree: true,
       pins: { 'ai-node': PINNED, 'external-adapter': PINNED, 'code-runner': PINNED }
     });
+    // and what is installed in each (where it is installed) is the pin (review 2026-12-09)
+    for (const component of COMMON_COMPONENTS) expect([null, PINNED]).toContain(agreement.installed[component]);
+    expect(agreement.installed['external-adapter']).toBe(PINNED);
   });
 
   it('the installer reads each component\'s exact pin (installer/util/common-pin.js)', () => {

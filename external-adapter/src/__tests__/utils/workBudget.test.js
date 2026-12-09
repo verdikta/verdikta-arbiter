@@ -107,16 +107,17 @@ describe('jury and attachment budget', () => {
 
 describe('archive limits', () => {
   let temp;
-  const service = { extractArchive: jest.fn(async (_data, _name, destination) => {
-    const out = path.join(destination, 'archive');
-    fs.mkdirSync(out, { recursive: true });
-    return out;
-  }) };
+  // The adapter writes the entries it inspected itself (evidenceBoundary.js); `write` is that step.
+  const service = {};
+  let write;
   beforeEach(() => {
     temp = fs.mkdtempSync(path.join(os.tmpdir(), 'work-budget-zip-'));
-    service.extractArchive.mockClear();
+    write = jest.spyOn(require('../../utils/evidenceBoundary')._extraction, 'write');
   });
-  afterEach(() => fs.rmSync(temp, { recursive: true, force: true }));
+  afterEach(() => {
+    write.mockRestore();
+    fs.rmSync(temp, { recursive: true, force: true });
+  });
 
   function bomb(bytes) {
     const zip = new AdmZip();
@@ -142,7 +143,8 @@ describe('archive limits', () => {
     const budget = { ...DEFAULT_WORK_BUDGET, maxExtractedBytes: 1024 * 1024 };
     const error = await extractEvidenceArchive(service, data, 'archive.zip', temp, budget).catch(e => e);
     expect(isWorkBudgetError(error)).toBe(true);
-    expect(service.extractArchive).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+    expect(fs.readdirSync(temp)).toEqual([]);
   });
 
   test('declared sizes that lie do not get past the inflated-bytes count', async () => {
@@ -150,7 +152,8 @@ describe('archive limits', () => {
     const budget = { ...DEFAULT_WORK_BUDGET, maxExtractedBytes: 1024 * 1024 };
     const error = await extractEvidenceArchive(service, data, 'archive.zip', temp, budget).catch(e => e);
     expect(error).toBeInstanceOf(Error);
-    expect(service.extractArchive).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+    expect(fs.readdirSync(temp)).toEqual([]);
   });
 
   test('too many entries are refused', async () => {
@@ -159,11 +162,14 @@ describe('archive limits', () => {
     const budget = { ...DEFAULT_WORK_BUDGET, maxArchiveEntries: 5 };
     await expect(extractEvidenceArchive(service, zip.toBuffer(), 'archive.zip', temp, budget))
       .rejects.toMatchObject({ code: 'WORK_BUDGET' });
-    expect(service.extractArchive).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+    expect(fs.readdirSync(temp)).toEqual([]);
   });
 
   test('an ordinary archive is extracted', async () => {
     await expect(extractEvidenceArchive(service, bomb(1024), 'archive.zip', temp)).resolves.toBe(path.join(temp, 'archive'));
-    expect(service.extractArchive).toHaveBeenCalledTimes(1);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(fs.readFileSync(path.join(temp, 'archive', 'manifest.json'), 'utf8')).toBe('{}');
+    expect(fs.statSync(path.join(temp, 'archive', 'zeros.bin')).size).toBe(1024);
   });
 });

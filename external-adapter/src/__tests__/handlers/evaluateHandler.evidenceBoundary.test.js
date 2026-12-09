@@ -123,7 +123,7 @@ describe('P0 evidence attacks through the real evaluation handler', () => {
     zip.getEntry('link').attr = (0o120777 << 16) >>> 0;
     blobs[PRIMARY] = role === 'primary' ? zip.toBuffer() : archive(manifest);
     blobs[BCID] = zip.toBuffer();
-    const extract = jest.spyOn(mockState.client.archiveService, 'extractArchive');
+    const extract = jest.spyOn(require('../../utils/evidenceBoundary')._extraction, 'write'); // the adapter's own writing step
     try {
       const result = await evaluate(request(role === 'primary' ? `1:${PRIMARY}` : `1:${PRIMARY},${BCID}`));
       expect(result.statusCode).toBe(role === 'primary' ? 500 : 200);
@@ -186,4 +186,76 @@ describe('P0 evidence attacks through the real evaluation handler', () => {
     expect(result.statusCode).toBe(200);
     expect(mockPost.mock.calls[0][1].attachments).toEqual(['requester evidence', 'hunter evidence']);
   });
+  // Review 2026-12-09, H2 (the reviewer's poc_bigprimary2.js, scaled down): a few KB on IPFS that
+  // unpack to megabytes of primary file went through the adapter, common's parser and its
+  // console.log, and into every juror's prompt, on every seated arbiter.
+  describe('a small archive with a huge primary file', () => {
+    const megabyte = 'A'.repeat(1024 * 1024);
+    const hugePrimary = JSON.stringify({ query: 'An ordinary summary of the submitted work.', outcomes: ['DONT_FUND', 'FUND'], references: [megabyte, megabyte] });
+
+    test('as the submission: a commit on the malformed verdict, nothing printed, no model call', async () => {
+      const manifest = primary();
+      manifest.bCIDs = { submittedWork: 'Work submitted by the hunter' };
+      blobs[PRIMARY] = archive(manifest);
+      blobs[BCID] = archive({ version: '1.0', name: 'submittedWork', primary: { filename: 'primary.json' } }, { 'primary.json': hugePrimary });
+      expect(blobs[BCID].length).toBeLessThan(32 * 1024);
+      const result = await evaluate(request(`1:${PRIMARY},${BCID}`));
+      expect(result.statusCode).toBe(200);
+      expect(mockPost).not.toHaveBeenCalled();
+      expect(saved).toHaveBeenCalledTimes(1);
+      const stored = saved.mock.calls[0][1].result;
+      expect(stored.metadata.malformed_archives[0].check).toBe('archive-over-work-limits');
+      expect(stored.metadata.malformed_archives[0].reason).toMatch(/the primary file is \d+ bytes \(at most 524288\)/);
+      expect(stored.scores.map(s => s.score)).toEqual([1000000, 0]);
+      // common's parser prints what it parses: nothing near the file's size was printed
+      const printed = console.log.mock.calls.flat().filter(v => typeof v === 'string').reduce((n, v) => n + v.length, 0);
+      expect(printed).toBeLessThan(64 * 1024);
+    });
+
+    test('as the requester\'s package: errored with the work-limits message, no commit', async () => {
+      blobs[PRIMARY] = archive(primary(), { 'primary.json': hugePrimary });
+      for (const cids of [`1:${PRIMARY}`, PRIMARY]) {
+        const result = await evaluate(request(cids));
+        expect(result.statusCode).toBe(400);
+        expect(result.status).toBe('errored');
+        expect(result.error).toMatch(/work limits: the primary file is \d+ bytes/);
+      }
+      expect(mockPost).not.toHaveBeenCalled();
+      expect(saved).not.toHaveBeenCalled();
+      const printed = console.log.mock.calls.flat().filter(v => typeof v === 'string').reduce((n, v) => n + v.length, 0);
+      expect(printed).toBeLessThan(64 * 1024);
+    });
+
+    test('a prompt over the ceiling is refused before it is sent (EA_MAX_PROMPT_CHARS)', async () => {
+      const manifest = primary();
+      manifest.bCIDs = { submittedWork: 'Work submitted by the hunter' };
+      blobs[PRIMARY] = archive(manifest);
+      blobs[BCID] = archive({ version: '1.0', name: 'submittedWork', primary: { filename: 'primary.json' } },
+        { 'primary.json': JSON.stringify({ query: 'w'.repeat(9000) }) });
+      process.env.EA_MAX_PROMPT_CHARS = '5000';
+      try {
+        const result = await evaluate(request(`1:${PRIMARY},${BCID}`));
+        expect(result.statusCode).toBe(400);
+        expect(result.error).toMatch(/the prompt is \d+ characters \(at most 5000\)/);
+        expect(mockPost).not.toHaveBeenCalled();
+        expect(saved).not.toHaveBeenCalled();
+      } finally {
+        delete process.env.EA_MAX_PROMPT_CHARS;
+      }
+      for (const c of [PRIMARY, BCID]) evaluate.fetchCache.forget(c);
+      const result = await evaluate(request(`1:${PRIMARY},${BCID}`));
+      expect(result.statusCode).toBe(200);
+      expect(mockPost).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // Review 2026-12-09: the pinning service's answer went on chain as it came (`<cid>:<salt>`).
+  test.each(['QmNotACid', `${cidFor('justification')}:deadbeef`, `${cidFor('justification')},${cidFor('other')}`, '', null, 42, { IpfsHash: 'x' }])(
+    'a pinning-service answer that is not a bare CID (%j) is a failed upload, never a justification CID', async answer => {
+      mockState.client.ipfsClient.uploadToIPFS.mockResolvedValue(answer);
+      const result = await evaluate(request(PRIMARY));
+      expect(result.statusCode).toBe(500);
+      expect(result.error).toBe('The pinning service did not return a CID for the justification');
+      expect(JSON.stringify(result)).not.toContain('deadbeef');
+    });
 });

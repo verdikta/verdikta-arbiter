@@ -122,4 +122,23 @@ describe('aiClient.evaluate logging', () => {
     expect(loggedText()).not.toContain('Authorization');
     expectNoAttachmentContents();
   });
+
+  // Review 2026-12-09: in a commit run the scores are secret until the reveal, and the whole
+  // answer was written to the log at info the moment it arrived.
+  test('the verdict is not logged at info: its shape only, the content at debug', async () => {
+    const justification = 'The submission meets criteria 1 to 4; MARKER-JUSTIFICATION.';
+    mockPost.mockResolvedValue({ data: { scores: [{ outcome: 'DONT_FUND', score: 123457 }, { outcome: 'FUND', score: 876543 }], justification } });
+    await aiClient.evaluate({ ...query, additional: [] }, null, '[EA job agg=0xabc mode=1]');
+
+    const above = ['info', 'warn', 'error']
+      .flatMap(level => mockLogger[level].mock.calls)
+      .map(args => args.map(a => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '))
+      .join('\n');
+    expect(above).not.toContain('123457');
+    expect(above).not.toContain('876543');
+    expect(above).not.toContain('MARKER-JUSTIFICATION');
+    expect(above).toContain('"scoresCount":2');
+    const debug = mockLogger.debug.mock.calls.map(args => JSON.stringify(args)).join('\n');
+    expect(debug).toContain('876543');
+  });
 });

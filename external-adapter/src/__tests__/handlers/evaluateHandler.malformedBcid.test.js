@@ -5,6 +5,9 @@
 // validation, manifest parsing, the commit store and the commitment hash are
 // the real thing, so mode 1 → mode 2 exercises the same code a live arbiter runs.
 
+// The handler accepts only a real CID from the pinning service (review 2026-12-09): fixtures are CIDs too.
+const mockJustificationCid = (label = '') => require('../helpers/cid.cjs')(`justification ${label}`);
+
 const fs = require('fs');
 const path = require('path');
 
@@ -68,7 +71,7 @@ beforeEach(() => {
   });
   ipfsClient.uploadToIPFS.mockImplementation(async (filePath) => {
     uploaded.push(JSON.parse(fs.readFileSync(filePath, 'utf8')));
-    return `QmJustification${uploaded.length}`;
+    return mockJustificationCid(uploaded.length);
   });
   aiClient.evaluate.mockResolvedValue(AI_RESULT);
 });
@@ -106,7 +109,7 @@ describe('evaluateHandler — malformed bCID (submitted-work) archives', () => {
       const reveal = await evaluateHandler(request(`2:${commitment}`, 'job-1'));
       expect(reveal.statusCode).toBe(200);
       expect(reveal.data.aggregatedScore).toEqual([1000000, 0]);
-      expect(reveal.data.justificationCid).toMatch(/^QmJustification1:[0-9a-f]{32}$/);
+      expect(reveal.data.justificationCid).toMatch(new RegExp(`^${mockJustificationCid(1)}:[0-9a-f]{32}$`));
       // what the aggregator recomputes at reveal: keccak256(abi.encode(aggId, operator, scores, salt))
       const ethers = require('ethers');
       const salt = BigInt('0x' + reveal.data.justificationCid.split(':')[1]);
@@ -114,7 +117,7 @@ describe('evaluateHandler — malformed bCID (submitted-work) archives', () => {
         ['bytes32', 'address', 'uint256[]', 'uint256'],
         ['0x' + 'ab'.repeat(32), process.env.OPERATOR_ADDR, reveal.data.aggregatedScore, salt]));
       expect(BigInt(onChain).toString()).toBe(commitment);
-      expect((await commitStore.get(hashHex)).justificationCid).toBe('QmJustification1'); // retained for retries
+      expect((await commitStore.get(hashHex)).justificationCid).toBe(mockJustificationCid(1)); // retained for retries
 
       expect(uploaded).toHaveLength(1);
       expect(uploaded[0].scores[0]).toEqual({ outcome: 'DONT_FUND', score: 1000000 });
@@ -140,7 +143,7 @@ describe('evaluateHandler — malformed bCID (submitted-work) archives', () => {
       expect(res.statusCode).toBe(200);
       expect(res.status).toBe('success');
       expect(res.data.aggregatedScore).toEqual([1000000, 0]);
-      expect(res.data.justificationCid).toBe('QmJustification1');
+      expect(res.data.justificationCid).toBe(mockJustificationCid(1));
       expect(aiClient.evaluate).not.toHaveBeenCalled();
 
       const j = uploaded[0];
@@ -210,13 +213,13 @@ describe('evaluateHandler — malformed bCID (submitted-work) archives', () => {
     });
 
     it('mode 1: a disk error while extracting the bCID → errored 500, no commit, no verdict', async () => {
-      const { archiveService } = mockState.client;
+      const extraction = require('../../utils/evidenceBoundary')._extraction; // the adapter's own writing step
       const disk = Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
-      const realExtract = archiveService.constructor.prototype.extractArchive;
-      // the primary extracts through the real implementation; only the bCID fails
-      const spy = jest.spyOn(archiveService, 'extractArchive').mockImplementation(async (data, name, dir) => {
-        if (name.includes(NOT_JSON)) throw disk;
-        return realExtract.call(archiveService, data, name, dir);
+      const realWrite = extraction.write;
+      // the primary is written by the real implementation; only the bCID fails (its folder is named after its CID)
+      const spy = jest.spyOn(extraction, 'write').mockImplementation(async (plan, extractPath) => {
+        if (extractPath.includes(NOT_JSON)) throw disk;
+        return realWrite(plan, extractPath);
       });
       try {
         const res = await evaluateHandler(request(`1:${PRIMARY},${NOT_JSON}`));

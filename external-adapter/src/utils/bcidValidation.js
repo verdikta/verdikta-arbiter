@@ -32,10 +32,10 @@ const fs = require('fs');
 const path = require('path');
 const unzipper = require('unzipper');
 const {
-  assertBareCID, assertManifestReferences, assertSafeManifest, assertZipRecordCount, extractEvidenceArchive,
-  resolveEvidenceFile, isUnsafeEvidenceError
+  assertBareCID, assertManifestReferences, assertPrimaryFileBudget, assertSafeManifest, assertZipRecordCount,
+  extractEvidenceArchive, readEvidenceTextSync, isUnsafeEvidenceError, UnsafeEvidenceError
 } = require('./evidenceBoundary');
-const { isWorkBudgetError, workBudgetFromEnv } = require('./workBudget');
+const { WorkBudgetError, isWorkBudgetError, workBudgetFromEnv } = require('./workBudget');
 
 const FULL_SCORE = 1000000; // scores are micro-probabilities summing to 1,000,000
 
@@ -155,14 +155,44 @@ function isValidatorRejection(err) {
   return err instanceof Error && VALIDATOR_REJECTION.test(err.message);
 }
 
-function readIfExists(root, filename) {
+/** The file's text, or null when it is not there. With a limit, sized before it is read. */
+function readIfExists(root, filename, limit) {
   try {
-    return fs.readFileSync(resolveEvidenceFile(root, filename), 'utf8');
+    return readEvidenceTextSync(root, filename, limit);
   } catch (error) {
     if (error.code === 'ENOENT') return null;
     throw error;
   }
 }
+
+/**
+ * An extraction failure that is a property of the archive's bytes, as the WorkBudgetError the
+ * callers already turn into a verdict (bCID) or a requester error (primary); anything else as it
+ * came. `ARCHIVE_ENTRY_COUNT` is @verdikta/common's plain Error for a declared entry count its own
+ * check refuses (archiveService.js): the adapter's check is the stricter one and fires first, so
+ * this is only reached if the two ever disagree again (review 2026-12-09, M7).
+ */
+function deterministicExtractionError(error) {
+  if (!error || isWorkBudgetError(error) || error instanceof UnsafeEvidenceError) return error;
+  const typed = COMMON_ARCHIVE_ERRORS[error.code];
+  return typed ? Object.assign(typed(error), { cause: error }) : error;
+}
+
+/**
+ * The codes @verdikta/common 1.10.0-beacon.2's extractArchive gives its MalformedArchiveError
+ * (properties of the ZIP's own bytes), as the adapter's own classes, which the callers already turn
+ * into a verdict for a submission and a refusal for the requester's package. Disk and other I/O
+ * failures carry none of these codes and stay transient. The adapter extracts with its own code
+ * (utils/evidenceBoundary.js), so this is reached only where common's extraction runs after all.
+ */
+const COMMON_ARCHIVE_ERRORS = Object.freeze({
+  ARCHIVE_ENTRY_COUNT: () => new WorkBudgetError('the archive declares more entries than it can hold'),
+  ARCHIVE_SIZE: () => new WorkBudgetError('the archive is larger than the extraction limit'),
+  ARCHIVE_ENTRY_NAME: (error) => new UnsafeEvidenceError(`the archive has an entry name that cannot be extracted: ${briefReason(error)}`, { deterministic: true }),
+  ARCHIVE_ENTRY_TYPE: (error) => new UnsafeEvidenceError(`the archive has an entry that is not a file or a directory: ${briefReason(error)}`, { deterministic: true }),
+  ARCHIVE_UNREADABLE: (error) => new UnsafeEvidenceError(`the archive cannot be read as a ZIP: ${briefReason(error)}`, { deterministic: true })
+});
+const briefReason = (error) => String((error && (error.reason || error.message)) || '').replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 200);
 
 /**
  * Validate an EXTRACTED bCID archive the same way `manifestParser.parse` will,
@@ -173,15 +203,32 @@ function readIfExists(root, filename) {
  * @param {string} opts.cid
  * @param {string|undefined} opts.expectedName - the bCID name the primary manifest declares for this slot
  * @param {object} opts.validator - `@verdikta/common`'s validator (injected so the check and the parser agree)
+ * @param {(cid: string) => Promise<Buffer>} [opts.fetchFromIPFS] - how a primary file named by `hash` is
+ *   fetched, so that it is sized before common downloads and parses it; a failed fetch is transient
+ * @param {object} [opts.budget] - the work limits (utils/workBudget.js)
  * @returns {Promise<{manifest: object}>}
  * @throws {MalformedArchiveError}
  */
-async function validateBCIDArchive(extractedPath, { cid, expectedName, validator }) {
+async function validateBCIDArchive(extractedPath, { cid, expectedName, validator, fetchFromIPFS, budget = workBudgetFromEnv() }) {
   const fail = (check, reason, manifest = null) =>
     new MalformedArchiveError({ cid, expectedName, check, reason, manifest });
+  // Over a size limit, or a shape of the archive that cannot be read as a file (a directory called
+  // manifest.json): properties of the submitted bytes, named as their own checks. Anything else
+  // (the disk, a runtime confinement failure) stays what it was.
+  const classify = (error, manifest = null) => {
+    if (isWorkBudgetError(error)) return fail(CHECKS.OVER_WORK_LIMITS, error.message, manifest);
+    if (isUnsafeEvidenceError(error) && error.deterministic) return fail(CHECKS.UNSAFE_EVIDENCE, error.message, manifest);
+    return error;
+  };
 
-  // 1. manifest.json must exist and be JSON
-  const manifestText = readIfExists(extractedPath, 'manifest.json');
+  // 1. manifest.json must exist, be of a size worth reading (sized BEFORE it is read: H2), and be JSON
+  let manifestText;
+  try {
+    manifestText = readIfExists(extractedPath, 'manifest.json',
+      { maxBytes: budget.maxManifestBytes, what: 'manifest.json' });
+  } catch (err) {
+    throw classify(err);
+  }
   if (manifestText === null) {
     throw fail(CHECKS.MANIFEST_MISSING, 'the archive contains no manifest.json');
   }
@@ -195,7 +242,7 @@ async function validateBCIDArchive(extractedPath, { cid, expectedName, validator
   // Must precede the shared validator, which itself checks file references.
   // Content-only security violations settle like other malformed bCIDs.
   try {
-    await assertManifestReferences(manifest, extractedPath);
+    await assertManifestReferences(manifest, extractedPath, budget);
   } catch (err) {
     if (!isUnsafeEvidenceError(err) || !err.deterministic) throw err;
     throw fail(CHECKS.UNSAFE_EVIDENCE, err.message, manifest);
@@ -239,8 +286,18 @@ async function validateBCIDArchive(extractedPath, { cid, expectedName, validator
   // 5. The primary file must be a JSON object with a query (bounty 59 pointed it at markdown).
   //    A hash-referenced primary lives on IPFS; fetching it is the parser's job and a fetch
   //    failure is transient, so there is nothing deterministic left to check locally.
+  //    Either way the file is sized before it is read or parsed, and its references and outcomes
+  //    are bounded: common's schema bounds the query alone, and everything else in the file went
+  //    into memory, the log and every juror's prompt (H2).
+  let primaryFile;
+  try {
+    primaryFile = await assertPrimaryFileBudget(manifest, extractedPath, { budget, fetchFromIPFS, role: 'bCID' });
+  } catch (err) {
+    throw classify(err, manifest);
+  }
   if (typeof manifest.primary.filename === 'string') {
-    const primaryText = fs.readFileSync(resolveEvidenceFile(extractedPath, manifest.primary.filename), 'utf8');
+    if (!primaryFile) throw fail(CHECKS.PRIMARY_FILE_MISSING, `primary.filename "${manifest.primary.filename}" is not in the archive`, manifest);
+    const primaryText = primaryFile.text;
     try {
       JSON.parse(primaryText);
     } catch (err) {
@@ -291,7 +348,11 @@ function provenOversizeOf(error) {
  * @returns {Promise<{extractedPaths: Object<string,string>, malformedBCIDs: MalformedArchiveError[],
  *   archiveData: Object<string,Buffer>, primaryManifestJson: object}>}
  */
-async function fetchAndTriageArchives(cidArray, tempDir, { archiveService, validator, logger, runTag = '', checkPrimary, shouldStop }) {
+async function fetchAndTriageArchives(cidArray, tempDir, { archiveService, validator, logger, runTag = '', checkPrimary, shouldStop, fetchFromIPFS }) {
+  // how a primary file named by hash is fetched for sizing: the caller's (cached) client, else the service's own
+  const fetchPrimaryFile = typeof fetchFromIPFS === 'function' ? fetchFromIPFS
+    : (archiveService && archiveService.ipfsClient && typeof archiveService.ipfsClient.fetchFromIPFS === 'function'
+      ? (cid) => archiveService.ipfsClient.fetchFromIPFS(cid) : undefined);
   for (const cid of cidArray) await assertBareCID(cid);
   // --- fetch everything first, concurrently: a gateway failure must surface before
   // any verdict logic runs, and no archive should queue behind another archive's
@@ -327,13 +388,17 @@ async function fetchAndTriageArchives(cidArray, tempDir, { archiveService, valid
     if (typeof shouldStop === 'function' && shouldStop()) throw new Error('the archives arrived after the caller stopped waiting');
     const subDir = path.join(tempDir, `archive_${index}_${cid.substring(0, 10)}`);
     await fs.promises.mkdir(subDir, { recursive: true });
-    return extractEvidenceArchive(archiveService, archiveData[cid], `archive_${cid}.zip`, subDir);
+    try {
+      return await extractEvidenceArchive(archiveService, archiveData[cid], `archive_${cid}.zip`, subDir);
+    } catch (error) {
+      throw deterministicExtractionError(error);
+    }
   };
 
   // --- primary (requester) archive: library checks only, failures stay on the error path
   const primaryCid = cidArray[0];
   extractedPaths[primaryCid] = await extractOne(primaryCid, 0);
-  await assertSafeManifest(extractedPaths[primaryCid]);
+  await assertSafeManifest(extractedPaths[primaryCid], { fetchFromIPFS: fetchPrimaryFile });
   await archiveService.validateManifest(extractedPaths[primaryCid]);
   const primaryManifestJson = JSON.parse(
     readIfExists(extractedPaths[primaryCid], 'manifest.json')
@@ -360,7 +425,7 @@ async function fetchAndTriageArchives(cidArray, tempDir, { archiveService, valid
     try {
       await assertArchiveIsZip(archiveData[cid], { cid, expectedName });
       extractedPaths[cid] = await extractOne(cid, i);
-      await validateBCIDArchive(extractedPaths[cid], { cid, expectedName, validator });
+      await validateBCIDArchive(extractedPaths[cid], { cid, expectedName, validator, fetchFromIPFS: fetchPrimaryFile });
     } catch (err) {
       // Over the work limits (entries, declared or inflated size): a property of the bytes, the same
       // on every arbiter on the default EA_MAX_* limits. Left as an error, no arbiter committed and the

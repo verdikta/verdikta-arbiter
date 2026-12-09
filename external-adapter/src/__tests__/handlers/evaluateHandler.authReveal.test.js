@@ -1,5 +1,8 @@
 // Real HTTP middleware, handler, archive creation and commit store. Only the
 // IPFS/AI network edges are mocked; no provider, chain or gateway calls.
+// The handler accepts only a real CID from the pinning service (review 2026-12-09): fixtures are CIDs too.
+const mockJustificationCid = (label = '') => require('../helpers/cid.cjs')(`justification ${label}`);
+
 const request = require('supertest');
 jest.mock('../../services/aiClient');
 const mockState = {};
@@ -39,7 +42,7 @@ beforeEach(async () => {
   process.env.EA_API_TOKEN = TOKEN;
   process.env.AI_NODE_API_TOKEN = AI_TOKEN;
   jest.clearAllMocks();
-  mockState.client.ipfsClient.uploadToIPFS.mockResolvedValue('QmJustification');
+  mockState.client.ipfsClient.uploadToIPFS.mockResolvedValue(mockJustificationCid());
   entry = {
     result: { scores: [{ outcome: 'No', score: 1000000 }], justification: 'saved result' },
     salt: '1234567890abcdef1234567890abcdef', created: new Date().toISOString(), expiresAt: Date.now() + 60000,
@@ -106,13 +109,13 @@ test('HTTP retries return exactly the original scores, CID and salt without dele
   const second = await request(server).post('/evaluate').set('Authorization', `Bearer ${TOKEN}`)
     .send(body({ data: { cid: `2:0x${HASH}`, aggId: AGG.toUpperCase() } }));
   expect(first.status).toBe(200);
-  expect(first.body.data.justificationCid).toBe(`QmJustification:${entry.salt}`);
+  expect(first.body.data.justificationCid).toBe(`${mockJustificationCid()}:${entry.salt}`);
   expect(second.body).toEqual(first.body);
   expect(mockState.client.ipfsClient.uploadToIPFS).toHaveBeenCalledTimes(1);
   // the commitment as it was, plus the CID and the document's exact bytes (kept so that every upload
   // attempt pins the same bytes: handlers/evaluateHandler.js, the justification upload)
   const kept = await store.get(PADDED);
-  expect(kept).toEqual({ ...entry, justificationCid: 'QmJustification', justificationJson: expect.any(String) });
+  expect(kept).toEqual({ ...entry, justificationCid: mockJustificationCid(), justificationJson: expect.any(String) });
   expect(JSON.parse(kept.justificationJson).justification).toBe(entry.result.justification);
 });
 test('concurrent authorized reveals share one upload; wrong scope cannot join it', async () => {
@@ -126,7 +129,7 @@ test('concurrent authorized reveals share one upload; wrong scope cannot join it
   const second = handler(body());
   const denied = await handler(body({ id: 'job-2' }));
   expect(denied.statusCode).toBe(403);
-  finish('QmConcurrent');
+  finish(mockJustificationCid('concurrent'));
   const [a, b] = await Promise.all([first, second]);
   expect(a.statusCode).toBe(200);
   expect(b).toEqual(a);

@@ -315,17 +315,33 @@ describe('a PDF with pictures, jury gpt-5.6-terra + claude-sonnet-5', () => {
     expect(body.model_results.map((result: any) => result.pdf_inputs[0].form)).toEqual(['native', 'native']);
   });
 
-  // When both jurors got a PDF as its text, a link in that text turned their web tools on
-  // (AI_WEB_ACCESS=auto). The file's base64 cannot be searched for one, so sending the file
-  // would have turned them off for exactly the juries this change is for.
-  test('a link that is only inside the PDF still turns the web tools on, and the text it was found in is not sent', async () => {
+  // Review 2026-12-09, M4: only the requester's text turns the web tools on (AI_WEB_ACCESS=auto).
+  // Text extracted from a document is quoted as a FILE, since the extractor is not told who
+  // supplied the document, so a link inside a PDF opens nothing by itself: until then it did, for a
+  // PDF anyone had attached, and a submission could bring a page its author serves per fetch.
+  test('a link that is only inside a PDF does not turn the web tools on; a link in the request\'s own text does, and the PDF is sent the same way', async () => {
     const frame = await frameJpeg();
     const linkedPdf = buildPdf([{ text: 'Run log: https://example.org/run/42 (frame 9).' }, { jpeg: frame }]);
 
-    const { status, body } = await evaluate({
+    const quiet = await evaluate({
       models: [TERRA, SONNET],
       attachments: [dataUri('application/pdf', linkedPdf)],
       attachmentNames: ['recording.pdf'],
+      attachmentSources: ['submitted'],
+    });
+    expect(quiet.status).toBe(200);
+    expect(quiet.body.model_results.map((result: any) => result.pdf_inputs[0].form)).toEqual(['native', 'native']);
+    expect(jurorRequests('openai')[0].path).toBe('/openai/v1/chat/completions');
+    expect(jurorRequests('openai')[0].body.tools).toBeUndefined();
+    expect(jurorRequests('anthropic')[0].body.tools).toBeUndefined();
+
+    seen.length = 0;
+    const { status, body } = await evaluate({
+      prompt: 'Does the recording show the run to the end? The rules are at https://example.org/rules.',
+      models: [TERRA, SONNET],
+      attachments: [dataUri('application/pdf', linkedPdf)],
+      attachmentNames: ['recording.pdf'],
+      attachmentSources: ['submitted'],
     });
 
     expect(status).toBe(200);
@@ -340,7 +356,7 @@ describe('a PDF with pictures, jury gpt-5.6-terra + claude-sonnet-5', () => {
     expect(anthropic.body.tools.map((tool: any) => tool.name)).toEqual(['web_fetch', 'web_search']);
     expect(anthropic.body.messages[0].content.map((block: any) => block.type)).toEqual(['document', 'text']);
 
-    // The file is what is sent. The extracted text was only read for the link.
+    // The file is what is sent. The extracted text is only looked at for the decision.
     for (const request of [openai, anthropic]) {
       expect(JSON.stringify(request.body)).not.toContain('Run log:');
       expect(JSON.stringify(request.body)).not.toContain('extractedText');

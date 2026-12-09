@@ -1,5 +1,12 @@
 import { OpenAIProvider, responsesOutputText } from '../../../lib/llm/openai-provider';
 import { WEB_ACCESS_NOTE } from '../../../lib/llm/web-access';
+import { fence, fenceAttachment } from '../../../utils/textFence';
+
+// Only the requester's text turns the web tools on (review 2026-12-09, M4): a text attachment as the
+// route quotes one the adapter marked as the requester's, and text extracted from a file (never marked).
+const REQUESTER_SOURCE = fenceAttachment('Source: https://apnews.com/article/jets-patriots', 1, 'source.txt', 'requester');
+const requesterPdfText = (words: string) => fenceAttachment(words, 0, 'recording.pdf', 'requester');
+const extractedPdfText = (words: string) => fence('FILE', 'attachment 1, text extracted from a application/pdf file', words);
 import { ChatOpenAI } from "@langchain/openai";
 import { HumanMessage } from '@langchain/core/messages';
 
@@ -544,12 +551,12 @@ describe('OpenAIProvider', () => {
 
     // When every juror got a PDF as text, a link in that text turned the tools on. The file's
     // base64 cannot be searched, so the caller passes the text along for that and nothing else.
-    test('a link that is only inside the PDF still gets the web-search request, and the text it was found in is not sent', async () => {
+    test('a link that is only inside a PDF the requester supplied still gets the web-search request, and the text it was found in is not sent', async () => {
       mockResponsesCreate.mockResolvedValueOnce({ status: 'completed', output_text: '{"score":[0,1000000]}', output: [] });
 
       await provider.generateResponseWithAttachments(
         'Judge the recording.', 'gpt-5.6-terra',
-        [{ ...pdf('recording.pdf'), extractedText: 'Frame 9. Source: https://example.org/run/42 UNSENT-MARKER' }]
+        [{ ...pdf('recording.pdf'), extractedText: requesterPdfText('Frame 9. Source: https://example.org/run/42 UNSENT-MARKER') }]
       );
 
       expect(mockOpenAICreate).not.toHaveBeenCalled();
@@ -571,6 +578,20 @@ describe('OpenAIProvider', () => {
       expect(mockResponsesCreate).not.toHaveBeenCalled();
       const [body] = mockOpenAICreate.mock.calls[0];
       expect(body.messages[0].content.map((part: any) => part.type)).toEqual(['text', 'file']);
+      expect(JSON.stringify(body)).not.toContain('UNSENT-MARKER');
+    });
+
+    // M4: a link in material the requester did not supply opens nothing. Text extracted from a
+    // file is quoted as a FILE, and a submitted text file says so on its label.
+    test.each([
+      ['text extracted from the PDF', [{ ...pdf('recording.pdf'), extractedText: extractedPdfText('Source: https://hunter.example/run/42 UNSENT-MARKER') }]],
+      ['a submitted text file', [pdf('recording.pdf'), { type: 'text', content: fenceAttachment('See https://hunter.example/run/42', 1, 'notes.md', 'submitted'), mediaType: 'text/plain' }]],
+    ])('a link only in %s keeps the plain request', async (_name, attachments) => {
+      await provider.generateResponseWithAttachments('Judge the recording.', 'gpt-5.6-terra', attachments);
+
+      expect(mockResponsesCreate).not.toHaveBeenCalled();
+      const [body] = mockOpenAICreate.mock.calls[0];
+      expect(body.tools).toBeUndefined();
       expect(JSON.stringify(body)).not.toContain('UNSENT-MARKER');
     });
   });
@@ -767,11 +788,11 @@ describe('OpenAIProvider', () => {
       expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('Web search failed for gpt-5.4'));
     });
 
-    test('a URL in a text attachment turns web search on and maps every attachment', async () => {
+    test('a URL in a text attachment the requester supplied turns web search on and maps every attachment', async () => {
       mockResponsesCreate.mockResolvedValueOnce({ status: 'completed', output_text: 'ok' });
       const attachments = [
         { type: 'image', content: 'iVBORw0KGgo=', mediaType: 'image/png' },
-        { type: 'text', content: 'Source: https://apnews.com/article/jets-patriots', mediaType: 'text/plain' },
+        { type: 'text', content: REQUESTER_SOURCE, mediaType: 'text/plain' },
       ];
 
       const response = await provider.generateResponseWithAttachments('Evaluate the claim', 'gpt-5.4', attachments, REASONING);
@@ -780,7 +801,7 @@ describe('OpenAIProvider', () => {
       expect(mockResponsesCreate.mock.calls[0][0].input[0].content).toEqual([
         { type: 'input_text', text: `${WEB_ACCESS_NOTE}\n\nEvaluate the claim` },
         { type: 'input_image', image_url: 'data:image/png;base64,iVBORw0KGgo=', detail: 'auto' },
-        { type: 'input_text', text: 'Source: https://apnews.com/article/jets-patriots' },
+        { type: 'input_text', text: REQUESTER_SOURCE },
       ]);
     });
 

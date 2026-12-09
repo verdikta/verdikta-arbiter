@@ -21,6 +21,19 @@ const { createAsyncRuns } = require('./services/asyncRuns');
 const SERVICE = 'verdikta-external-adapter';
 
 /**
+ * Whether a request comes from this host. /version is unauthenticated (the doctor, the watchdog and
+ * the firewall's bridge probe call it without a credential), and the adapter listens on every
+ * interface because the Chainlink container reaches it over the host's address: its detail
+ * (versions, the release stamp, queue and cache counters, the code-review and canary settings) is
+ * for the operator's own tools, which run on the host. Anyone else gets liveness only
+ * (review 2026-12-09). The address is the socket's: no forwarding header is read.
+ */
+function isLocalPeer(req) {
+  const address = (req && req.socket && req.socket.remoteAddress) || '';
+  return address === '::1' || /^127\./.test(address) || /^::ffff:127\./i.test(address);
+}
+
+/**
  * @param {{ evaluateHandler?: Function, healthHandler?: Function, asyncRuns?: object }} [options]
  * @returns {import('express').Express}
  */
@@ -30,12 +43,14 @@ function createApp(options = {}) {
     createHealthHandler({ logger: evaluateHandler.logger });
   const asyncRuns = (typeof options === 'object' && options.asyncRuns) ||
     createAsyncRuns({ evaluate: evaluateHandler, logger: evaluateHandler.logger });
+  const localPeer = (typeof options === 'object' && options.isLocalPeer) || isLocalPeer;
   const app = express();
   app.disable('x-powered-by');
 
   // Version self-report for local ops tooling (arbiter-doctor) and debugging.
   // The same block is embedded in every justification uploaded to IPFS.
   app.get('/version', (req, res) => {
+    if (!localPeer(req)) return res.json({ service: SERVICE, status: 'ok' });
     res.json({
       service: SERVICE,
       ...collectVersionInfo(),
@@ -115,4 +130,4 @@ function createHttpServer(app, env = process.env) {
   return server;
 }
 
-module.exports = { createApp, createHttpServer, serverTimeoutMs };
+module.exports = { createApp, createHttpServer, serverTimeoutMs, isLocalPeer };

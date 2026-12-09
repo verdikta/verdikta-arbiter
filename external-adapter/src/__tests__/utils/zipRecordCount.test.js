@@ -31,9 +31,23 @@ function zip64Declaring(records, { prefix = Buffer.alloc(0) } = {}) {
 
 describe('assertZipRecordCount', () => {
   it('refuses a zip64 end record declaring more entries than the limit', () => {
-    expect(() => assertZipRecordCount(zip64Declaring(20000000), 2000)).toThrow(/declares 20000000 entries \(at most 2000\)/);
-    try { assertZipRecordCount(zip64Declaring(2001), 2000); } catch (err) { expect(isWorkBudgetError(err)).toBe(true); }
+    // an archive long enough to hold 2,000 records (46 bytes each), so the work limit is the one that decides
+    const roomy = { prefix: Buffer.alloc(2000 * 46, 7) };
+    expect(() => assertZipRecordCount(zip64Declaring(20000000, roomy), 2000)).toThrow(/declares 20000000 entries \(at most 2000\)/);
+    try { assertZipRecordCount(zip64Declaring(2001, roomy), 2000); } catch (err) { expect(isWorkBudgetError(err)).toBe(true); }
     expect.assertions(2);
+  });
+
+  // Review 2026-12-09, M7: @verdikta/common refuses a declared count over what the bytes can hold
+  // (bytes / 46) with a plain Error, which is no verdict. This check must be at least as strict, so
+  // that it is always the one that answers.
+  it('refuses a count the archive\'s bytes cannot hold, as common does, whatever the work limit', () => {
+    expect(() => assertZipRecordCount(zip64Declaring(20000000), 2000)).toThrow(/declares 20000000 entries, more than its 98 bytes can hold/);
+    const small = zip64Declaring(3); // 98 bytes hold two records at most
+    let error;
+    try { assertZipRecordCount(small, 2000); } catch (err) { error = err; }
+    expect(isWorkBudgetError(error)).toBe(true);
+    expect(() => assertZipRecordCount(zip64Declaring(2), 2000)).not.toThrow();
   });
 
   it('refuses it wherever the zip64 record sits in the buffer', () => {
@@ -41,7 +55,7 @@ describe('assertZipRecordCount', () => {
   });
 
   it('lets a count within the limit, an ordinary ZIP and a non-ZIP through', () => {
-    expect(() => assertZipRecordCount(zip64Declaring(2000), 2000)).not.toThrow();
+    expect(() => assertZipRecordCount(zip64Declaring(2000, { prefix: Buffer.alloc(2000 * 46, 7) }), 2000)).not.toThrow();
     const zip = new AdmZip();
     zip.addFile('manifest.json', Buffer.from('{}'));
     expect(() => assertZipRecordCount(zip.toBuffer(), 2000)).not.toThrow();

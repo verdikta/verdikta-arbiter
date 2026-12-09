@@ -258,25 +258,36 @@ describe('bcidValidation', () => {
 
     it('an extraction I/O error on the bCID propagates untouched and is NOT collected as malformed', async () => {
       const svc = fetchingService();
-      const realExtract = svc.extractArchive;
+      const extraction = require('../../utils/evidenceBoundary')._extraction;
+      const realWrite = extraction.write;
       const disk = Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
-      svc.extractArchive = jest.fn(async (data, name, dir) => {
-        if (name.includes(M)) throw disk;
-        return realExtract(data, name, dir);
+      // the adapter's own writing step (evidenceBoundary.js): the bCID's folder is named after its CID
+      const write = jest.spyOn(extraction, 'write').mockImplementation(async (plan, extractPath) => {
+        if (extractPath.includes(M)) throw disk;
+        return realWrite(plan, extractPath);
       });
-      await expect(fetchAndTriageArchives([P, M], tempDir, opts(svc))).rejects.toBe(disk);
+      try {
+        await expect(fetchAndTriageArchives([P, M], tempDir, opts(svc))).rejects.toBe(disk);
+      } finally {
+        write.mockRestore();
+      }
     });
 
     it('a runtime confinement failure is not converted into a verdict about submitted bytes', async () => {
       const { UnsafeEvidenceError } = require('../../utils/evidenceBoundary');
       const svc = fetchingService();
-      const realExtract = svc.extractArchive;
+      const extraction = require('../../utils/evidenceBoundary')._extraction;
+      const realWrite = extraction.write;
       const unsafe = new UnsafeEvidenceError('extractor returned an unexpected directory');
-      svc.extractArchive = jest.fn(async (data, name, dir) => {
-        if (name.includes(C)) throw unsafe;
-        return realExtract(data, name, dir);
+      const write = jest.spyOn(extraction, 'write').mockImplementation(async (plan, extractPath) => {
+        if (extractPath.includes(C)) throw unsafe;
+        return realWrite(plan, extractPath);
       });
-      await expect(fetchAndTriageArchives([P, C], tempDir, opts(svc))).rejects.toBe(unsafe);
+      try {
+        await expect(fetchAndTriageArchives([P, C], tempDir, opts(svc))).rejects.toBe(unsafe);
+      } finally {
+        write.mockRestore();
+      }
     });
 
     it('an unexpected error thrown by the library validator propagates (a bug is not a verdict)', async () => {

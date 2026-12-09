@@ -325,6 +325,27 @@ The primary file referenced in the `primary` section must be a JSON file with th
   mean. Needs a `@verdikta/common` release that accepts one outcome (its `beacon`
   branch); the published versions require at least two.
 
+### Size limits
+
+Every arbiter applies these to the same bytes, before a file is read whole. A requester's package
+over one of them is refused (the run errors, nothing is committed). A submitted-work (bCID) archive
+over one is malformed work: the zero-score verdict with check `archive-over-work-limits` (sizes and
+counts) or `unsafe-evidence-reference` (archive structure), see "Submitted-work (bCID) archives".
+The values are those of `@verdikta/common` 1.10.0-beacon.2 (`src/utils/limits.js`); changing one
+changes verdicts, so it is a fleet-wide upgrade and not a per-node setting.
+
+| What | Limit |
+|---|---|
+| `manifest.json` | 512 KiB |
+| The primary file (by `filename` or by `hash`) | 512 KiB |
+| `query` | 32,000 characters (requester), 10,000 (submission) |
+| `references` | 64 items, 500 characters each, and together 32,000 characters (requester) or 10,000 (submission) |
+| One `outcomes` entry | 200 characters |
+| The combined prompt sent to the jurors | 1,000,000 characters (the request is refused, never truncated) |
+| Archive | 2,000 entries, and never more than its bytes can hold (46 bytes an entry); 256 MiB inflated |
+| An entry's path | 255 bytes a component, 1,024 bytes in all |
+| Archive structure | no path that is both a file and a directory, no file entry with a directory's name, no file reference that names a directory, every entry inflates without error |
+
 ---
 
 ## Implementation Status

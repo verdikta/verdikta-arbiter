@@ -7,6 +7,9 @@
 //  - deterministic INVALID or DUPLICATE: the full mass on one outcome through the
 //    normal commit/reveal tail, no AI call, the Execution evidence block first.
 
+// The handler accepts only a real CID from the pinning service (review 2026-12-09): fixtures are CIDs too.
+const mockJustificationCid = (label = '') => require('../helpers/cid.cjs')(`justification ${label}`);
+
 const fs = require('fs');
 const path = require('path');
 
@@ -122,7 +125,7 @@ beforeEach(async () => {
   });
   ipfsClient.uploadToIPFS.mockImplementation(async (filePath) => {
     uploaded.push(JSON.parse(fs.readFileSync(filePath, 'utf8')));
-    return `QmJustification${uploaded.length}`;
+    return mockJustificationCid(uploaded.length);
   });
   saveSpy = jest.spyOn(commitStore, 'save');
 
@@ -1104,7 +1107,7 @@ describe('fixture: cancellation-at-deadline', () => {
 
     it('a fetch that finishes after the handler has answered starts nothing: no extraction into the removed folder, no runner', async () => {
       const s = scenario();
-      const extract = jest.spyOn(mockState.client.archiveService, 'extractArchive');
+      const extract = jest.spyOn(require('../../utils/evidenceBoundary')._extraction, 'write'); // the adapter's own writing step
       const release = await expectBounded(s, s.cids.claim);
       expect(extract).not.toHaveBeenCalled();
       release();
@@ -1116,17 +1119,18 @@ describe('fixture: cancellation-at-deadline', () => {
 
     it('an extraction still running at the deadline: what it writes is removed when it settles, and nothing further is extracted', async () => {
       useConfig({ CODE_REVIEW_DEADLINE_MS: String(DEADLINE) });
-      const { archiveService } = mockState.client;
-      const actual = archiveService.extractArchive.bind(archiveService);
+      const extraction = require('../../utils/evidenceBoundary')._extraction; // the adapter's own writing step
+      const actual = extraction.write;
       let release;
       const gate = new Promise((resolve) => { release = resolve; });
       const folders = [];
       let extracted;
       const extractionDone = new Promise((resolve) => { extracted = resolve; });
-      const extract = jest.spyOn(archiveService, 'extractArchive').mockImplementation(async (data, name, destination) => {
+      const extract = jest.spyOn(extraction, 'write').mockImplementation(async (plan, extractPath) => {
+        const destination = path.dirname(extractPath);
         folders.push(destination);
         await gate; // the deadline passes here, after the fetches, with the extraction under way
-        const out = await actual(data, name, destination);
+        const out = await actual(plan, extractPath);
         // the folder is back: the handler removed it when it answered, and this wrote into it again
         expect(fs.readdirSync(destination).length).toBeGreaterThan(0);
         extracted();

@@ -676,6 +676,14 @@ private network. Health/version monitoring remains unauthenticated and read-only
 prompt note instead of failing the request), `AI_WEB_ACCESS` (`auto` default: OpenAI
 and Claude jurors get the providers' web tools when the request contains a URL;
 `always`; `off`) and `AI_WEB_MAX_USES` (tool calls per juror request, default 5).
+Under `auto` only the REQUESTER's text counts (review 2026-12-09, M4): the request's
+own text outside every hash-fenced block, and blocks of kind `REQUESTER FILE`. A URL
+in submitted work, an addendum, a juror reply or an unfenced attachment turns nothing
+on, and the note tells jurors to open the requester's links only (`requesterText`,
+`requestHasUrl` in `web-access.ts`). Text extracted from a document (PDF, Word) is
+fenced `FILE` with no source, so a link that exists only inside a requester's PDF
+does not turn the tools on; that needs the attachment's source threaded into
+`attachment-processor.ts`.
 Without web tools a model cannot open a link: it only sees the text it is sent.
 The note the node puts before the prompt (`WEB_ACCESS_NOTE`, `web-access.ts`) says that a
 link the tools could not open is a fact about the tools, not evidence about the link, and
@@ -719,6 +727,26 @@ key raises a watchdog alert").
   `unsafe-evidence-reference`). The claim path has its own confinement
   (`codeReview/archiveMembers.js`). Regression tests: `evidenceBoundary.test.js`
   and `evaluateHandler.evidenceBoundary.test.js`.
+- **The adapter extracts evidence archives itself, and sizes files before reading them**
+  (review 2026-12-09, H2/M7/M8). `extractEvidenceArchive` writes the entries of the
+  directory object it inspected (`planExtraction` → `_extraction.write`); it does not
+  call common's `extractArchive`, which parsed the ZIP a second time with another
+  unzipper version. `manifest.json` and the primary file are sized (512 KiB) before
+  any read or parse, `references`/`outcomes` and the combined prompt are bounded
+  (`utils/workBudget.js`; the table is in `external-adapter/doc/MANIFEST_SPECIFICATION.md`,
+  "Size limits"). The defaults are the values of `@verdikta/common` 1.10.0-beacon.2's
+  `limits.js`: keep the two equal, and treat a change as a consensus change. Every
+  failure that is a property of the archive's bytes (entry count, name or path
+  length, file/directory collision, an entry that does not inflate, a file
+  reference naming a directory) is a `WorkBudgetError` or an
+  `UnsafeEvidenceError({ deterministic: true })`: a verdict for a bCID, a refusal
+  for the requester's package, never a retry. Tests: `evidenceLimits.test.js`.
+- **The pinning service's answer is a CID or the upload failed** (`pinnedCid` in
+  `evaluateHandler.js`): it goes on chain as `<cid>:<salt>`. Handler tests use real
+  CIDs (`__tests__/helpers/cid.cjs`) for the justification.
+- **`GET /version` gives its detail to this host only** (`isLocalPeer` in `app.js`,
+  by socket address): another caller gets `{ service, status }`. The Chainlink
+  container's bridge probe needs no more.
 - **ClassID**: a curated model-pool identifier (default 128). Model pool data
   ships via `@verdikta/common`; the installer integrates it into the AI Node
   (`npm run integrate-classid`, `src/scripts/display-classids.js`).
@@ -822,9 +850,9 @@ key raises a watchdog alert").
   model that is sent no attachments is told what was delivered, and a juror
   whose request carries images only (Ollama, `sendsTextAttachments`) is told
   that and not that a PDF's text "is shown". A PDF sent as a file carries its
-  extracted text beside it (`extractedText`, never sent) so that a link inside
-  the PDF still turns the web tools on under `AI_WEB_ACCESS=auto`, as it did
-  when the PDF was text. The page count
+  extracted text beside it (`extractedText`, never sent). Since the 2026-12-09
+  review a link inside a PDF no longer turns the web tools on under
+  `AI_WEB_ACCESS=auto` (see `AI_WEB_ACCESS` above). The page count
   (`pdfInfo.ts`) opens a submitter's PDF with pdf.js in the server's own
   process, as the text extraction does; it is skipped when no juror reads PDFs
   and for a file over 32 MB. Unlike the image decisions, the routing depends on
@@ -936,6 +964,25 @@ key raises a watchdog alert").
   `start-arbiter.sh` starts, until the next boot. `configure-service-auth.cjs`
   writes the two env files and each rendered job 0600 itself, and
   `apply-job-timeouts.sh` its saved specs; `credential-file-modes.test.sh` holds both.
+  `installer/lib/private-files.sh` has the two ways (review 2026-12-09, M13):
+  `write_private_file` (stdin to a 0600 file, by a subshell's umask) and
+  `container_private_file` for `secrets.toml` and `.api`, which the container must
+  read: 0600 plus one ACL entry for uid 14933, or 0644 as before where no ACL can be
+  set (no `setfacl`, or a Docker that remaps uids). Never 0600 without the entry.
+  `configure-service-auth.cjs configure` also makes the `.bak*` copies of the env
+  files and `installer/.env`, `.api_keys`, `.postgres`, `.chainlink` and
+  `chainlink-node/info.txt` 0600 on every install and upgrade.
+- **Temporary files of the installer are in a `mktemp -d` directory removed by an
+  EXIT trap**, never a fixed or pid-derived name in `/tmp` (session cookies, the
+  rendered job, the re-authorization copy that holds the owner key).
+- **A failed upgrade leaves the node stopped when it fails between the code copy and
+  the end of `npm install`** (`CODE_COPY_STARTED` / `DEPENDENCIES_INSTALLED` in
+  `cleanup_on_error`), and restarts it otherwise. Before it stops a running node the
+  upgrade waits for pending reveals (`wait_for_pending_reveals`, bounded). The
+  restore steps keep `commit-store`, `health-chains` and `code-runner-state` from
+  the failed tree (`ROLLBACK_KEEP_DIRS`). Test: `upgrade-failure-safety.test.sh`.
+- **`common-pin.js --agree` compares what is installed too**, and no script or hint
+  installs `@verdikta/common@latest` in place of an exact pin.
 - **A changed job template is applied to the live jobs under their own ids; it
   does not make new jobs.** Each job id is a registration on the keeper with its
   own stake and reputation, so new ids cost a deregistration, a re-registration

@@ -13,6 +13,9 @@
 //  - deterministic INVALID: full mass on INVALID through the normal
 //    commit/reveal tail, a justification naming the gate, no AI/runner call.
 
+// The handler accepts only a real CID from the pinning service (review 2026-12-09): fixtures are CIDs too.
+const mockJustificationCid = (label = '') => require('../helpers/cid.cjs')(`justification ${label}`);
+
 const fs = require('fs');
 
 jest.mock('../../services/aiClient');
@@ -110,7 +113,7 @@ beforeEach(() => {
   });
   ipfsClient.uploadToIPFS.mockImplementation(async (filePath) => {
     uploaded.push(JSON.parse(fs.readFileSync(filePath, 'utf8')));
-    return `QmJustification${uploaded.length}`;
+    return mockJustificationCid(uploaded.length);
   });
   aiClient.evaluate.mockResolvedValue({
     scores: [{ outcome: 'DONT_FUND', score: 250000 }, { outcome: 'FUND', score: 750000 }],
@@ -285,14 +288,14 @@ describe('code review: request layout and operator switch', () => {
   it('with code review disabled no claim archive is even extracted', async () => {
     loadCodeReviewConfig({});
     const s = scenario({ priors: 1 });
-    const spy = jest.spyOn(mockState.client.archiveService, 'extractArchive');
+    const spy = jest.spyOn(require('../../utils/evidenceBoundary')._extraction, 'write'); // the adapter's own writing step
     expectRequesterError(await evaluateHandler(request(s.cid(1))), /CODE_REVIEW_DISABLED/);
     expect(spy).toHaveBeenCalledTimes(1); // the listing only
   });
 
   it('a request over the CID limit is refused before any claim archive is extracted', async () => {
     const s = scenario({ priors: 9 });
-    const spy = jest.spyOn(mockState.client.archiveService, 'extractArchive');
+    const spy = jest.spyOn(require('../../utils/evidenceBoundary')._extraction, 'write'); // the adapter's own writing step
     expectRequesterError(await evaluateHandler(request(s.cid(1))), /CODE_REVIEW_CIDS/);
     expect(spy).toHaveBeenCalledTimes(1);
   });

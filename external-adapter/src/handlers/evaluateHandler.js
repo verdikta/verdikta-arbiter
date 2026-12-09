@@ -216,7 +216,8 @@ const evaluate = async (request, options = {}) => {
       logger.info(`${runTag} extractArchive took ${Date.now() - t2}ms`);
       
       const t3 = Date.now();
-      await assertSafeManifest(extractedPath);
+      // sizes manifest.json and the primary file before common reads them (utils/workBudget.js)
+      await assertSafeManifest(extractedPath, { fetchFromIPFS: (cid) => ipfsClient.fetchFromIPFS(cid) });
       await archiveService.validateManifest(extractedPath);
       logger.info(`${runTag} validateManifest took ${Date.now() - t3}ms`);
 
@@ -292,6 +293,8 @@ const evaluate = async (request, options = {}) => {
       const triage = fetchAndTriageArchives(
         cidArray, tempDir, {
           archiveService, validator, logger, runTag,
+          // a primary file named by hash is sized through the cached client before common fetches it
+          fetchFromIPFS: (cid) => ipfsClient.fetchFromIPFS(cid),
           // a code-review request on an arbiter that does not serve one, or with a
           // bad layout, is refused before any claim archive is extracted
           checkPrimary: (manifest) => {
@@ -853,9 +856,24 @@ async function uploadJustificationJson(json, tempDir) {
   await fs.promises.writeFile(justificationPath, json);
   logger.info('Uploading justification to IPFS...');
   const ipfsUploadStart = Date.now();
-  const justificationCid = await ipfsClient.uploadToIPFS(justificationPath);
+  const justificationCid = await pinnedCid(await ipfsClient.uploadToIPFS(justificationPath));
   logger.info(`IPFS justification upload took ${Date.now() - ipfsUploadStart}ms (cid ${justificationCid})`);
   return justificationCid;
+}
+
+/**
+ * What the pinning service answered, if it is a CID and nothing else. The value goes on chain as
+ * `<cid>:<salt>` and into the commit record: the service's JSON is not trusted to hold a bare CID
+ * (anything with a ':' or a ',' in it would be read as another field of the reveal). Not one: the
+ * upload failed, as any other upload failure.
+ */
+async function pinnedCid(value) {
+  try {
+    await assertBareCID(value);
+  } catch (_error) {
+    throw new Error('The pinning service did not return a CID for the justification');
+  }
+  return value;
 }
 
 async function createAndUploadJustification(result, tempDir) {
@@ -886,7 +904,7 @@ async function handleProviderError(providerMessage, tempDir) {
       );
 
       const ipfsErrorUploadStart = Date.now();
-      justificationCid = await ipfsClient.uploadToIPFS(justificationPath);
+      justificationCid = await pinnedCid(await ipfsClient.uploadToIPFS(justificationPath));
       logger.info(`IPFS error justification upload took ${Date.now() - ipfsErrorUploadStart}ms`);
       logger.info(`Error justification uploaded with CID: ${justificationCid}`);
 

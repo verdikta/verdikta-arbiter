@@ -2,6 +2,9 @@
 // v2 keeper each promoted slot that cannot be revealed is a failed reveal (T_MISS_FAILED). The commit
 // goes through one loaded copy of the handler and commit store, the reveal through a fresh one that
 // only shares the store directory (COMMIT_STORE_DIR, set per test file by jest.setup.js).
+// The handler accepts only a real CID from the pinning service (review 2026-12-09): fixtures are CIDs too.
+const mockJustificationCid = (label = '') => require('../helpers/cid.cjs')(`justification ${label}`);
+
 const fs = require('fs');
 const path = require('path');
 const ethers = require('ethers');
@@ -36,7 +39,7 @@ function boot() {
   jest.isolateModules(() => { handler = require('../../handlers/evaluateHandler'); });
   const { archiveService, ipfsClient } = mockState.client;
   archiveService.getArchive.mockImplementation(async (c) => fs.readFileSync(path.join(FIXTURES, ARCHIVES[c])));
-  ipfsClient.uploadToIPFS.mockResolvedValue('QmJustificationAfterRestart');
+  ipfsClient.uploadToIPFS.mockResolvedValue(mockJustificationCid('after restart'));
   return handler;
 }
 
@@ -57,7 +60,7 @@ test('a commit made before a restart is revealed after it, and the reveal opens 
   const reveal = await after(request(`2:${BigInt(commitment).toString(16).padStart(64, '0')}`));
   expect(reveal.statusCode).toBe(200);
   const [cidPart, salt] = reveal.data.justificationCid.split(':');
-  expect(cidPart).toBe('QmJustificationAfterRestart');
+  expect(cidPart).toBe(mockJustificationCid('after restart'));
   const onChain = ethers.utils.keccak256(ethers.utils.defaultAbiCoder.encode(
     ['bytes32', 'address', 'uint256[]', 'uint256'],
     [AGG, process.env.OPERATOR_ADDR, reveal.data.aggregatedScore, BigInt('0x' + salt)]));

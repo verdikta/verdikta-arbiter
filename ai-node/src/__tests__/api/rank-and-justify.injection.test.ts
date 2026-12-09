@@ -93,8 +93,8 @@ describe('rank-and-justify against a submission that speaks as the requester', (
     const data = await res.json();
     expect(data.scores.map((s: any) => s.score)).toEqual([700000, 300000]);
     const texts = seen[0].attachments.map(a => a.content);
-    expect(texts[0]).toMatch(/^<<<BEGIN REQUESTER FILE [0-9a-f]{16} \| attachment 1: gradingRubric, supplied by the requester>>>\n/);
-    expect(texts[1]).toMatch(/^<<<BEGIN FILE [0-9a-f]{16} \| attachment 2: submission\/article.md, submitted for evaluation>>>\n/);
+    expect(texts[0]).toMatch(/^<<<BEGIN REQUESTER FILE [0-9a-f]{16} \| attachment 1, supplied by the requester: gradingRubric>>>\n/);
+    expect(texts[1]).toMatch(/^<<<BEGIN FILE [0-9a-f]{16} \| attachment 2, submitted for evaluation: submission\/article.md>>>\n/);
     expect(texts[1]).toContain(HUNTER_FILE);
   });
 

@@ -92,9 +92,9 @@ describe('evidence filesystem boundary', () => {
       entry.entryName = name; // bypass addFile's path sanitization
       if (name === 'symlink') entry.attr = (0o120777 << 16) >>> 0;
       if (name === 'fifo') entry.attr = (0o010600 << 16) >>> 0;
-      const service = { extractArchive: jest.fn() };
-      await expect(extractEvidenceArchive(service, zip.toBuffer(), 'archive.zip', root))
+      const before = fs.readdirSync(root).sort();
+      await expect(extractEvidenceArchive({}, zip.toBuffer(), 'archive.zip', root))
         .rejects.toBeInstanceOf(UnsafeEvidenceError);
-      expect(service.extractArchive).not.toHaveBeenCalled();
+      expect(fs.readdirSync(root).sort()).toEqual(before); // nothing was written
     });
 });

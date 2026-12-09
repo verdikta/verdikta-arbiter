@@ -5,6 +5,9 @@
 // upload and the AI Node; extraction, validation, triage and the commit store
 // are the real thing.
 
+// The handler accepts only a real CID from the pinning service (review 2026-12-09): fixtures are CIDs too.
+const mockJustificationCid = (label = '') => require('../helpers/cid.cjs')(`justification ${label}`);
+
 const fs = require('fs');
 const path = require('path');
 
@@ -60,7 +63,7 @@ beforeEach(() => {
     if (!ARCHIVES[c]) throw new Error(`Failed to fetch from IPFS after 3 attempts across 3 gateways: HTTP error! status: 404 (${c})`);
     return fixture(ARCHIVES[c]);
   });
-  mockState.client.ipfsClient.uploadToIPFS.mockResolvedValue('QmJustification');
+  mockState.client.ipfsClient.uploadToIPFS.mockResolvedValue(mockJustificationCid());
   aiClient.evaluate.mockResolvedValue(AI_RESULT);
 });
 

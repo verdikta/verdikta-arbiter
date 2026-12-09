@@ -55,17 +55,44 @@ export function attachmentSource(sources: unknown, index: number): AttachmentSou
   return value === 'requester' || value === 'submitted' ? value : undefined;
 }
 
+/** How much of a file's name a label shows. */
+export const ATTACHMENT_NAME_MAX = 80;
+
+// The words a label uses to say who supplied a block, and the pre-prompt's word for the one
+// party whose blocks may set criteria (config/prePromptConfig.ts). Separators are whatever
+// fenceLabel leaves between words, underscores included.
+const PROVENANCE_WORDS = /requester|supplied[\W_]*by|submitted[\W_]*for[\W_]*evaluation|text[\W_]*extracted[\W_]*from/gi;
+
+/**
+ * A file's name as a label shows it: on one line, at most ATTACHMENT_NAME_MAX characters, cut
+ * BEFORE the label is composed. A name from anyone but the requester cannot spell the label's
+ * own provenance words: its author chose it, and it stands on the line that says who supplied
+ * the block.
+ */
+export function attachmentLabelName(name: unknown, source: AttachmentSource): string {
+  if (typeof name !== 'string') return '';
+  let shown = fenceLabel(name.trim()).replace(/\s+/g, ' ').slice(0, ATTACHMENT_NAME_MAX).trim();
+  if (source !== 'requester') shown = shown.replace(PROVENANCE_WORDS, (words) => '_'.repeat(words.length));
+  return shown;
+}
+
 /**
  * The fence for one text attachment. Only the adapter's word makes a block the requester's:
  * a file whose source is unknown is quoted like submitted material.
+ *
+ * Who supplied the block comes FIRST on the label and the name last. The label is cut to 200
+ * characters, and with the name first a submitted file named with 186 characters ending in
+ * "supplied by the requester" pushed "submitted for evaluation" off its own label and put the
+ * requester's words there instead (review 2026-12-09, M6).
  */
 export function fenceAttachment(text: string, index: number, name: unknown, source: AttachmentSource): string {
-  const shown = typeof name === 'string' && name.trim() ? `: ${name.trim()}` : '';
+  const labelName = attachmentLabelName(name, source);
+  const shown = labelName ? `: ${labelName}` : '';
   if (source === 'requester') {
-    return fence('REQUESTER FILE', `attachment ${index + 1}${shown}, supplied by the requester`, text);
+    return fence('REQUESTER FILE', `attachment ${index + 1}, supplied by the requester${shown}`, text);
   }
   const who = source === 'submitted' ? ', submitted for evaluation' : '';
-  return fence('FILE', `attachment ${index + 1}${shown}${who}`, text);
+  return fence('FILE', `attachment ${index + 1}${who}${shown}`, text);
 }
 
 const TEXT_DATA_URI = /^data:(text\/[A-Za-z0-9.+-]+|application\/json)(?:;[^,]*)?;base64,/i;

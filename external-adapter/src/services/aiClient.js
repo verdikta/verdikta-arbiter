@@ -6,7 +6,7 @@ const path = require('path');
 const { summarizePayload } = require('../utils/payloadSummary');
 const fs = require('fs');
 const { readEvidenceFile, resolveAttachmentPath, isUnsafeEvidenceError } = require('../utils/evidenceBoundary');
-const { WorkBudgetError, isWorkBudgetError, workBudgetFromEnv, assertJuryBudget } = require('../utils/workBudget');
+const { WorkBudgetError, isWorkBudgetError, workBudgetFromEnv, assertJuryBudget, assertPromptBudget } = require('../utils/workBudget');
 const { validServiceToken } = require('../utils/serviceAuth');
 
 // Initialize verdikta-common client for logging
@@ -225,6 +225,9 @@ class AIClient {
     // The work this request asks for, refused before any model call (utils/workBudget.js).
     const budget = workBudgetFromEnv();
     assertJuryBudget(query, budget);
+    // The whole prompt, whatever joined it (the requester's query, each submission's text and
+    // references, the addendum): refused over the limit, never cut, and before it is logged or sent.
+    assertPromptBudget(query.prompt, budget);
     if (extractedPath) {
       const manifest = JSON.parse(await readEvidenceFile([extractedPath], { filename: 'manifest.json' }, 'utf8'));
       assertAttachmentBudget(query, extractedPath, evidenceRoots, manifest, budget);
@@ -396,10 +399,16 @@ class AIClient {
           const totalEvalTime = Date.now() - tEvalStart;
           logger.info(`${runTag} Total aiClient.evaluate took ${totalEvalTime}ms (attempt ${currentAttempt})`);
           
+          // The scores are this arbiter's vote, and in a commit run they are secret until the reveal:
+          // at info the log (journald, a log shipper, a support bundle) held every verdict minutes
+          // before it could be opened on chain (review 2026-12-09). Shape at info, content at debug.
           logger.info(`${runTag} Response received:`, {
+            scoresCount: Array.isArray(response.data?.scores) ? response.data.scores.length : 0,
+            justificationLength: response.data?.justification?.length || 0
+          });
+          logger.debug(`${runTag} Response content:`, {
             scores: response.data?.scores?.map(s => `${s.outcome}: ${s.score}`) || [],
-            justificationLength: response.data?.justification?.length || 0,
-            rawResponse: response.data // Log the raw response for debugging
+            rawResponse: response.data
           });
           
           const scoreProblem = committableScoresProblem(response.data);

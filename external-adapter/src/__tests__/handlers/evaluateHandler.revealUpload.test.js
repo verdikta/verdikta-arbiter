@@ -3,6 +3,9 @@
 // arbiter miss its reveal: -500 each, and a failed round. The reveal now gives the upload a limited
 // time; past it the reveal goes out with the CID computed from the document's bytes, and the upload
 // carries on. That CID is trusted only once this process has seen it equal the service's.
+// The handler accepts only a real CID from the pinning service (review 2026-12-09): fixtures are CIDs too.
+const mockJustificationCid = (label = '') => require('../helpers/cid.cjs')(`justification ${label}`);
+
 const fs = require('fs');
 const path = require('path');
 const ethers = require('ethers');
@@ -149,9 +152,9 @@ test('before this process has seen its own CID agree with the service, the revea
 
 test('a service that stores the document under another CID is never second-guessed', async () => {
   let release; let slow = false;
-  const h = boot(async () => { if (slow) await new Promise((r) => { release = r; }); return 'QmServiceChoseAnotherLayout'; });
+  const h = boot(async () => { if (slow) await new Promise((r) => { release = r; }); return mockJustificationCid('another layout'); });
   const first = await commit(h);
-  expect((await reveal(h, first)).data.justificationCid.split(':')[0]).toBe('QmServiceChoseAnotherLayout');
+  expect((await reveal(h, first)).data.justificationCid.split(':')[0]).toBe(mockJustificationCid('another layout'));
   expect(h._localCidCalibration).toMatchObject({ trusted: false, mismatches: 1 });
   slow = true;
   const c = await commit(h);
@@ -160,7 +163,7 @@ test('a service that stores the document under another CID is never second-guess
   await tick(250);
   expect(done).toBe(false);                                        // no local CID: it waits
   release();
-  expect((await pending).data.justificationCid.split(':')[0]).toBe('QmServiceChoseAnotherLayout');
+  expect((await pending).data.justificationCid.split(':')[0]).toBe(mockJustificationCid('another layout'));
 });
 
 test('a failed upload with no reveal sent yet is an error, as before, and the next request tries again', async () => {
