@@ -107,17 +107,17 @@ describe('evaluateHandler — shared IPFS fetches across a dispatcher fan-out (#
     fetchLatencyMs = 200; // a real gateway failure takes seconds, so concurrent jobs share it
     const results = await Promise.all(['job-1', 'job-2'].map((id) => evaluateHandler(request(`1:${PRIMARY},${MISSING}`, id))));
     for (const r of results) {
-      // the archive service here hides why the fetch failed (as @verdikta/common 1.9 does), so
-      // nothing is known about the content and nobody is blamed: errored, no decline, no commitment
-      expect(r.status).toBe('errored');
-      expect(r.data.aggregatedScore).toEqual([0]);
-      expect(r.data.justificationCid).toBeUndefined();
+      // @verdikta/common 1.10 keeps the gateway's answer as the error's cause (1.9 hid it, and the
+      // run stayed errored): a 404 for the submitted work is a decline, [blame 2, mode 1], no commitment
+      expect(r.status).toBe('success');
+      expect(r.data.aggregatedScore).toEqual([2, 1]);
+      expect(r.data.justificationCid).toBe('');
     }
     expect(fetchesOf(MISSING)).toBe(1); // the failure itself was shared
     expect(fetchesOf(PRIMARY)).toBe(1);
 
     const retry = await evaluateHandler(request(`1:${PRIMARY},${MISSING}`, 'job-3'));
-    expect(retry.data.aggregatedScore).toEqual([0]);
+    expect(retry.data.aggregatedScore).toEqual([2, 1]);
     expect(fetchesOf(MISSING)).toBe(2); // fetched again, nothing was cached
     expect(fetchesOf(PRIMARY)).toBe(1); // the good archive was
   });
