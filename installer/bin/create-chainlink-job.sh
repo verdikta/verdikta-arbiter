@@ -136,10 +136,18 @@ fi
 
 echo -e "${BLUE}Creating Chainlink job from specification: $JOB_SPEC_FILE${NC}"
 
-# Function to clean up temporary files
+# The session cookie and the rendered job (it holds the adapter's credential) are kept in a
+# directory of this run's own: mktemp, 0700, removed on any exit. They were fixed names in /tmp,
+# readable by every local user while the script ran (review 2026-12-09, M13).
+PRIVATE_TMP="$(mktemp -d "${TMPDIR:-/tmp}/verdikta-job.XXXXXXXX")" || {
+    echo -e "${RED}Error: could not create a private temporary directory.${NC}"
+    exit 1
+}
+chmod 700 "$PRIVATE_TMP"
+COOKIE_FILE="$PRIVATE_TMP/chainlink_cookies_job.txt"
+JOB_JSON_FILE="$PRIVATE_TMP/job_spec_escaped.json"
 cleanup() {
-    rm -f /tmp/chainlink_cookies_job.txt
-    rm -f /tmp/job_spec_escaped.json
+    rm -rf "$PRIVATE_TMP"
 }
 trap cleanup EXIT
 
@@ -149,9 +157,10 @@ login_to_chainlink() {
     
     # Login and get session cookie (CSRF not required for newer Chainlink versions)
     log_verbose "Logging in with provided credentials"
-    LOGIN_RESPONSE=$(curl -sS -c /tmp/chainlink_cookies_job.txt \
+    # the credentials go to curl on stdin: an argument is readable in the process list
+    LOGIN_RESPONSE=$(printf '{"email":"%s","password":"%s"}' "$API_EMAIL" "$API_PASSWORD" | curl -sS -c "$COOKIE_FILE" \
         -X POST -H "Content-Type: application/json" \
-        -d "{\"email\":\"$API_EMAIL\",\"password\":\"$API_PASSWORD\"}" \
+        -d @- \
         "$CHAINLINK_URL/sessions")
     
     # Check if login was successful
@@ -192,7 +201,7 @@ try:
 except Exception as e:
     print(f'Error: {e}', file=sys.stderr)
     sys.exit(1)
-" > /tmp/job_spec_escaped.json
+" > "$JOB_JSON_FILE"
     
     if [ $? -ne 0 ]; then
         echo -e "${RED}Error: Failed to escape TOML content for JSON.${NC}"
@@ -214,10 +223,10 @@ create_job() {
     
     # Create job (CSRF not required for newer Chainlink versions)
     log_verbose "Sending job creation request to $CHAINLINK_URL/v2/jobs"
-    JOB_RESPONSE=$(curl -sS -b /tmp/chainlink_cookies_job.txt \
+    JOB_RESPONSE=$(curl -sS -b "$COOKIE_FILE" \
         -X POST \
         -H "Content-Type: application/json" \
-        -d @/tmp/job_spec_escaped.json \
+        -d @"$JOB_JSON_FILE" \
         "$CHAINLINK_URL/v2/jobs")
     
     log_verbose "Job creation response received"
@@ -259,7 +268,7 @@ except Exception as e:
             echo -e "${YELLOW}Warning: A job with the same name already exists.${NC}"
             
             # Try to find the existing job ID
-            EXISTING_JOB_ID=$(curl -sS -b /tmp/chainlink_cookies_job.txt "$CHAINLINK_URL/v2/jobs" | python3 -c "
+            EXISTING_JOB_ID=$(curl -sS -b "$COOKIE_FILE" "$CHAINLINK_URL/v2/jobs" | python3 -c "
 import json
 import sys
 try:

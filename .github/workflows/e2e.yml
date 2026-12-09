@@ -20,10 +20,10 @@ name: E2E
 
 on:
   pull_request:
-    branches: [main, master, claude/stake-attestation]
+    branches: [main, master, beacon, claude/stake-attestation]
     paths: ['e2e/**', 'external-adapter/**', 'ai-node/**', 'code-runner/**', 'testing-tool/**', 'installer/util/code-review-check.js', '.github/workflows/e2e.yml']
   push:
-    branches: [main, master, claude/stake-attestation]
+    branches: [main, master, beacon, claude/stake-attestation]
     paths: ['e2e/**', 'external-adapter/**', 'ai-node/**', 'code-runner/**', 'testing-tool/**', 'installer/util/code-review-check.js', '.github/workflows/e2e.yml']
   schedule:
     - cron: '0 7 * * *'   # nightly acceptance (L4)

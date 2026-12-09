@@ -9,10 +9,10 @@ name: Code Runner
 
 on:
   pull_request:
-    branches: [main, master, claude/stake-attestation, 'claude/sa-*']
+    branches: [main, master, beacon, claude/stake-attestation, 'claude/sa-*']
     paths: ['code-runner/**', '.github/workflows/code-runner.yml']
   push:
-    branches: [main, master, claude/stake-attestation]
+    branches: [main, master, beacon, claude/stake-attestation]
     paths: ['code-runner/**', '.github/workflows/code-runner.yml']
 
 permissions:

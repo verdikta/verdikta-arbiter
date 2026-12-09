@@ -7,10 +7,10 @@ name: External Adapter
 
 on:
   pull_request:
-    branches: [main, master, claude/stake-attestation]
+    branches: [main, master, beacon, claude/stake-attestation]
     paths: ['external-adapter/**', '.github/workflows/external-adapter.yml']
   push:
-    branches: [main, master, claude/stake-attestation]
+    branches: [main, master, beacon, claude/stake-attestation]
     paths: ['external-adapter/**', '.github/workflows/external-adapter.yml']
 
 permissions:

@@ -52,6 +52,32 @@ function configure(root) {
   ea = set(set(ea, 'AI_NODE_API_TOKEN', shared), 'EA_API_TOKEN', inbound);
   write(aiFile, ai);
   write(eaFile, ea);
+  tightenCopies(root);
+}
+// The copies of those two files, and the installer's own credential files, are as private as the
+// files themselves (review 2026-12-09, M13). `sed -i.bak` and the update-* tools leave
+// .env.bak / .env.local.bak / .env.bak.<date> with the mode the original had at the time, which on
+// an install older than service authentication is 0644 with the provider and pinning keys in it;
+// installer/.postgres, .chainlink and chainlink-node/info.txt were written with the caller's umask.
+// Regular files only, never through a link; a file that cannot be changed is left for the doctor.
+function tightenCopies(root) {
+  const private = [];
+  for (const [directory, base] of [['ai-node', '.env.local'], ['external-adapter', '.env']]) {
+    let names = [];
+    try { names = fs.readdirSync(path.join(root, directory)); } catch (_error) { /* no such component */ }
+    for (const name of names) {
+      if (name === base) continue;
+      if (name.startsWith(`${base}.bak`) || name.startsWith(`${base}.backup`)) private.push(path.join(root, directory, name));
+    }
+  }
+  for (const name of ['.env', '.api_keys', '.postgres', '.chainlink']) private.push(path.join(root, 'installer', name));
+  private.push(path.join(root, 'chainlink-node', 'info.txt'));
+  for (const file of private) {
+    try {
+      const stat = fs.lstatSync(file);
+      if (stat.isFile() && (stat.mode & 0o077) !== 0) fs.chmodSync(file, 0o600);
+    } catch (_error) { /* absent, or not ours to change */ }
+  }
 }
 function renderJob(root, filename) {
   const token = get(read(path.join(root, 'external-adapter', '.env')), 'EA_API_TOKEN');

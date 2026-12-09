@@ -130,16 +130,13 @@ else
 echo -e "${BLUE}Installing Verdikta Common Library (@verdikta/common@$VERDIKTA_COMMON_VERSION)...${NC}"
 
 if ! npm install @verdikta/common@$VERDIKTA_COMMON_VERSION; then
+    # No fallback to another release: which @verdikta/common a node runs decides how it reads a
+    # package, and arbiters on different releases disagree (review 2026-12-09). The install stops.
     echo -e "${RED}❌ Failed to install @verdikta/common@$VERDIKTA_COMMON_VERSION${NC}"
-    echo -e "${YELLOW}Trying to install latest stable version as fallback...${NC}"
-    if npm install @verdikta/common@latest; then
-        echo -e "${GREEN}✅ Installed @verdikta/common@latest as fallback${NC}"
-        VERDIKTA_COMMON_VERSION="latest"
-    else
-        echo -e "${RED}❌ Failed to install any version of @verdikta/common${NC}"
-        echo -e "${YELLOW}This is required for the External Adapter to function properly.${NC}"
-        exit 1
-    fi
+    echo -e "${YELLOW}The External Adapter needs it. Nothing else was installed in its place: fix the cause${NC}"
+    echo -e "${YELLOW}(network, registry) and run the installer again. A release of this node pins one exact${NC}"
+    echo -e "${YELLOW}version in external-adapter/package.json (node installer/util/common-pin.js external-adapter).${NC}"
+    exit 1
 fi
 fi
 

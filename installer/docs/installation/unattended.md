@@ -82,6 +82,7 @@ The keys that matter most:
 | `VA_FUND_KEYS` / `VA_FUND_AMOUNT` | Fund the Chainlink keys at the end | `n` / recommended |
 | `VA_START_SERVICES` | Start the arbiter when done | `y` |
 | `VA_UPGRADE_BACKUP` | (upgrade) copy the install aside first | `y` |
+| `VA_UPGRADE_PROCEED_WITH_PENDING_REVEALS` | (upgrade) the upgrade waits up to `VERDIKTA_UPGRADE_REVEAL_WAIT` seconds (default 300) for this node's commits to be revealed before it stops the node; `y` goes on when some still wait after that, `n` stops with nothing changed | `y` |
 | `VA_UPGRADE_BACKUP_KEEP` | (upgrade) install backups to keep once the new one succeeded — older `<install>_backup_YYYYMMDD-HHMMSS` directories are removed; `0` keeps them all (also `--keep-backups N`) | `3` |
 | `VA_UPGRADE_REGENERATE_JOBS` | (upgrade) new jobs with new job ids + re-registration on chain, in place of the in-place update a changed job template gets by default. Leave `n`: a changed template needs no new ids. Refused on a node registered with the v2 dispatcher, where a job id is an arbiter key: exit first | `n` |
 | `VA_MIGRATE_OPERATOR` | (`migrate-operator.sh`) move the node to a new operator contract with request authorization: deregisters, deploys, re-registers the same job ids. Required to be `y` for an unattended migration. For the v1 keeper only: on the v2 keeper it stops at its plan (see [request authorization](../../../docs/development/request-authorization.md)) | `n` |

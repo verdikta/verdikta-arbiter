@@ -55,6 +55,8 @@ if [ ! -f "$INSTALLER_DIR/lib/prompts.sh" ]; then
     exit 1
 fi
 source "$INSTALLER_DIR/lib/prompts.sh"
+# write_private_file / container_private_file: credential files, private by what writes them
+source "$INSTALLER_DIR/lib/private-files.sh"
 
 # Function to generate a secure random password
 generate_password() {
@@ -98,7 +100,7 @@ mkdir -p "$CHAINLINK_DIR"
 
 # Generate Chainlink Node keystore password
 KEYSTORE_PASSWORD=$(generate_password)
-echo "KEYSTORE_PASSWORD=\"$KEYSTORE_PASSWORD\"" > "$INSTALLER_DIR/.chainlink"
+echo "KEYSTORE_PASSWORD=\"$KEYSTORE_PASSWORD\"" | write_private_file "$INSTALLER_DIR/.chainlink"
 echo -e "${GREEN}Chainlink Node keystore password saved to $INSTALLER_DIR/.chainlink${NC}"
 echo -e "${YELLOW}Important: Keep this password safe, it will be needed for accessing the Chainlink node.${NC}"
 
@@ -224,13 +226,15 @@ echo -e "${GREEN}Config file created from template for $NETWORK_NAME with all ne
 # The database is reached by container name over verdikta-network (cl-postgres is
 # connected to it by setup-docker.sh) and is NOT published on the host: the
 # 2026-10-21 port review found 5432 reachable from the internet on the hosts it checked.
-cat > "$CHAINLINK_DIR/secrets.toml" << EOL
+write_private_file "$CHAINLINK_DIR/secrets.toml" << EOL
 [Password]
 Keystore = '$KEYSTORE_PASSWORD'
 
 [Database]
 URL = 'postgresql://postgres:$POSTGRES_PASSWORD@cl-postgres:5432/postgres?sslmode=disable'
 EOL
+# the keystore and database passwords: the operator and the container (uid 14933), nobody else
+container_private_file "$CHAINLINK_DIR/secrets.toml" || true
 
 echo -e "${GREEN}Chainlink Node configuration files created.${NC}"
 
@@ -249,11 +253,12 @@ echo -e "${GREEN}Generated API password: $API_PASSWORD${NC}"
 echo -e "${YELLOW}Please save this password for logging into the Chainlink node UI.${NC}"
 
 # Create .api file
-cat > "$CHAINLINK_DIR/.api" << EOL
+write_private_file "$CHAINLINK_DIR/.api" << EOL
 $API_EMAIL
 $API_PASSWORD
 EOL
-chmod 644 "$CHAINLINK_DIR/.api"
+# was chmod 644: the node's login, readable by every local user (review 2026-12-09, M13)
+container_private_file "$CHAINLINK_DIR/.api" || true
 
 echo -e "${GREEN}API credentials created.${NC}"
 
@@ -338,7 +343,9 @@ fi
 echo -e "${BLUE}Saving Chainlink Node information...${NC}"
 INFO_DIR="$(dirname "$INSTALLER_DIR")/chainlink-node"
 mkdir -p "$INFO_DIR"
-cat > "$INFO_DIR/info.txt" << EOL
+# The login is kept here for the operator (bin/test-key-management.sh reads it back); the keystore
+# password is not: nothing reads it from this file, and it is in installer/.chainlink (0600).
+write_private_file "$INFO_DIR/info.txt" << EOL
 Chainlink Node Information
 =========================
 
@@ -347,7 +354,7 @@ Login Email: $API_EMAIL
 Login Password: $API_PASSWORD
 
 Configuration Directory: $CHAINLINK_DIR
-Keystore Password: $KEYSTORE_PASSWORD
+Keystore Password: see installer/.chainlink
 EOL
 
 echo -e "${GREEN}Chainlink Node setup completed!${NC}"

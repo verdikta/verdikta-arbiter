@@ -15,7 +15,7 @@ name: Code Runner Calibration (batch 2)
 on:
   workflow_dispatch:
   pull_request:
-    branches: [main, master, claude/stake-attestation, 'claude/sa-*']
+    branches: [main, master, beacon, claude/stake-attestation, 'claude/sa-*']
     paths:
       - 'code-runner/calibration/cases/batch-2/**'
       - 'code-runner/calibration/listings/**'
@@ -24,7 +24,7 @@ on:
       - 'code-runner/test/calibration/batch-2.test.js'
       - '.github/workflows/code-runner-calibration-batch-2.yml'
   push:
-    branches: [main, master, claude/stake-attestation]
+    branches: [main, master, beacon, claude/stake-attestation]
     paths:
       - 'code-runner/calibration/cases/batch-2/**'
       - 'code-runner/calibration/listings/**'

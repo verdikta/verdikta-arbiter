@@ -274,7 +274,9 @@ POSTGRES_PASSWORD=$(generate_password)
 echo -e "${BLUE}Generated a secure password for PostgreSQL.${NC}"
 
 # Save PostgreSQL password to config
-echo "POSTGRES_PASSWORD=\"$POSTGRES_PASSWORD\"" > "$INSTALLER_DIR/.postgres"
+# 0600 from its first byte (a subshell's umask; the script's own is left alone)
+( umask 077; echo "POSTGRES_PASSWORD=\"$POSTGRES_PASSWORD\"" > "$INSTALLER_DIR/.postgres" )
+chmod 600 "$INSTALLER_DIR/.postgres"
 echo -e "${GREEN}PostgreSQL password saved to $INSTALLER_DIR/.postgres${NC}"
 echo -e "${YELLOW}Important: Keep this password safe, it will be needed for Chainlink node configuration.${NC}"
 

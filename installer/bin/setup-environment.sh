@@ -499,6 +499,10 @@ configure_api_keys() {
     if [ -f "$INSTALLER_DIR/.env" ]; then
         source "$INSTALLER_DIR/.env"
     fi
+    # .env and .api_keys are private before the first secret is appended to them, not after
+    # (a subshell's umask: the script's own is left alone, see tests/credential-file-modes.test.sh).
+    ( umask 077; touch "$INSTALLER_DIR/.env" "$CONFIG_FILE" )
+    chmod 600 "$INSTALLER_DIR/.env" "$CONFIG_FILE"
     
     # --- Native Provider Keys ---
     echo -e "${BLUE}Native Provider Keys${NC}"
@@ -871,6 +875,7 @@ PINATA_API_KEY="$PINATA_API_KEY"
 # Provider routing preference: native (native-first, default) or openrouter (route all via OpenRouter)
 AI_GATEWAY_PREF="${AI_GATEWAY_PREF:-native}"
 EOL
+    chmod 600 "$CONFIG_FILE"
     
     # Save private key separately in the .env file for better security
     if [ -n "$PRIVATE_KEY" ]; then
@@ -924,11 +929,18 @@ EOL
             return
         fi
         
+        # .env holds the owner's private key. The rewrite used to go through "${env_file}.tmp"
+        # created with the caller's umask and moved over .env: the chmod 600 above was undone and
+        # the key was world-readable from then on (review 2026-12-09, M13). The copy is a mktemp
+        # file beside .env (0600 from creation), and .env is 0600 when this returns.
+        local env_tmp
+        env_tmp="$(mktemp "${env_file}.XXXXXXXX")" || return 1
         if [ -f "$env_file" ]; then
-            grep -v "^$var_name=" "$env_file" > "${env_file}.tmp" 2>/dev/null || true
-            mv "${env_file}.tmp" "$env_file"
+            grep -v "^$var_name=" "$env_file" > "$env_tmp" 2>/dev/null || true
         fi
-        echo "$var_name=\"$var_val\"" >> "$env_file"
+        echo "$var_name=\"$var_val\"" >> "$env_tmp"
+        chmod 600 "$env_tmp"
+        mv -f "$env_tmp" "$env_file"
     }
     
     for var in BASE_SEPOLIA_RPC_HTTP_URLS BASE_SEPOLIA_RPC_WS_URLS BASE_MAINNET_RPC_HTTP_URLS BASE_MAINNET_RPC_WS_URLS; do

@@ -104,6 +104,29 @@ JOBS_ALREADY_REGENERATED=0
 UPGRADE_IN_PROGRESS=0
 BACKUP_DIR=""
 ARBITER_WAS_RUNNING=0
+# Where the component update stands (review 2026-12-09, M24): CODE_COPY_STARTED is 1 from the first
+# upgrade_component on, DEPENDENCIES_INSTALLED is 1 once npm install has finished in the AI Node and
+# the adapter. Between the two the installation is new source on the old node_modules.
+CODE_COPY_STARTED=0
+DEPENDENCIES_INSTALLED=0
+
+# What a restore from the backup must NOT take back: state the node wrote since the backup was
+# made, each of which costs the operator when it is replaced by an older copy (M25).
+#   commit-store       the salts of commits waiting for their reveal (a lost reveal is a penalty)
+#   health-chains      which health jobs are registered on chain
+#   code-runner-state  the code runner's state and maintenance lock
+ROLLBACK_KEEP_DIRS="commit-store health-chains code-runner-state"
+
+# print_restore_steps BACKUP TARGET — the restore, with the live state kept
+print_restore_steps() {
+    local backup="$1" target="$2"
+    echo -e "${YELLOW}To restore (the node stopped; $ROLLBACK_KEEP_DIRS are kept from the current installation, not the backup):${NC}"
+    echo -e "${YELLOW}  $target/stop-arbiter.sh${NC}"
+    echo -e "${YELLOW}  mv $target $target.failed${NC}"
+    echo -e "${YELLOW}  cp -a $backup $target${NC}"
+    echo -e "${YELLOW}  for d in $ROLLBACK_KEEP_DIRS; do if [ -e $target.failed/\$d ]; then rm -rf $target/\$d; cp -a $target.failed/\$d $target/\$d; fi; done${NC}"
+    echo -e "${YELLOW}  $target/start-arbiter.sh    # then remove $target.failed when the node is healthy${NC}"
+}
 
 # Trap handler for errors
 cleanup_on_error() {
@@ -113,13 +136,23 @@ cleanup_on_error() {
         if [ -n "$BACKUP_DIR" ] && [ -d "$BACKUP_DIR" ]; then
             echo -e "${YELLOW}A backup of your installation was created at: $BACKUP_DIR${NC}"
             echo -e "${YELLOW}You can restore from this backup if needed.${NC}"
-            echo -e "${YELLOW}To restore: rm -rf $TARGET_DIR && cp -r $BACKUP_DIR $TARGET_DIR${NC}"
+            print_restore_steps "$BACKUP_DIR" "$TARGET_DIR"
         else
             echo -e "${RED}No backup was created. Your installation may be in an inconsistent state.${NC}"
             echo -e "${YELLOW}You may need to run a fresh installation or manually fix any issues.${NC}"
         fi
         
-        if [ $ARBITER_WAS_RUNNING -eq 1 ]; then
+        if [ $ARBITER_WAS_RUNNING -eq 1 ] && [ "$CODE_COPY_STARTED" = "1" ] && [ "$DEPENDENCIES_INSTALLED" != "1" ]; then
+            # M24: the source is (partly) the new release and node_modules is the old one's. A node
+            # started now would judge with a mix nobody released or tested, and its answers go on
+            # chain under this operator's stake. Down is the safe state: it is visible, and a
+            # request it misses costs less than a wrong or failed one.
+            echo -e "${RED}Your arbiter was running before the upgrade attempt and is NOT restarted:${NC}"
+            echo -e "${RED}its code was being replaced and the dependencies of the new code are not installed.${NC}"
+            echo -e "${YELLOW}Either run the upgrade again (it resumes from the copy and installs them),${NC}"
+            echo -e "${YELLOW}or finish by hand: (cd $TARGET_DIR/ai-node && npm install) && (cd $TARGET_DIR/external-adapter && npm install) && $TARGET_DIR/start-arbiter.sh${NC}"
+            echo -e "${YELLOW}or restore the backup as shown above.${NC}"
+        elif [ $ARBITER_WAS_RUNNING -eq 1 ]; then
             echo -e "${YELLOW}Your arbiter was running before the upgrade attempt.${NC}"
             # An unattended upgrade must not leave the node down (#38): the
             # AI Node and the External Adapter are stopped for the component
@@ -1299,8 +1332,66 @@ if [ -f "$TARGET_DIR/code-runner/.env" ]; then
     esac
 fi
 
+# Pending reveals (review 2026-12-09, M25). A commit this node made is revealed when its round is
+# promoted, seconds to minutes later; a reveal request that finds the node mid-upgrade can fail its
+# Chainlink run, and a failed reveal is a penalty and a block. external-adapter/scripts/
+# pending-reveals.js lists the commits that still wait (exit 0: none, 1: some, 2: store unreadable).
+# The wait is bounded, because the node goes on taking new requests while it waits and a commit
+# that was never promoted stays listed for its whole window:
+#   VERDIKTA_UPGRADE_REVEAL_WAIT   seconds to wait for the list to empty (default 300; 0: do not wait)
+#   VA_UPGRADE_PROCEED_WITH_PENDING_REVEALS   when some are still pending after the wait: y goes on,
+#       n stops with nothing changed. Unattended default y (a node with steady traffic always has a
+#       commit younger than its window, and an upgrade that never runs is worse: the Chainlink node
+#       is stopped with the adapter and picks up the reveal requests it missed when both are back);
+#       interactive default n.
+# Exit codes are read with `|| rc=$?`: the ERR trap is armed (see the trap tests).
+wait_for_pending_reveals() {
+    local script="$TARGET_EXTERNAL_ADAPTER/scripts/pending-reveals.js"
+    local limit="${VERDIKTA_UPGRADE_REVEAL_WAIT:-300}" step="${VERDIKTA_UPGRADE_REVEAL_POLL:-15}" waited=0 rc=0 out=""
+    case "$limit" in ''|*[!0-9]*) limit=300 ;; esac
+    case "$step" in ''|*[!0-9]*|0) step=15 ;; esac
+    if [ ! -f "$script" ]; then
+        echo -e "${YELLOW}This installation has no pending-reveals check yet (it comes with this upgrade): not waiting for reveals.${NC}"
+        return 0
+    fi
+    while :; do
+        rc=0
+        out="$(cd "$TARGET_EXTERNAL_ADAPTER" && node scripts/pending-reveals.js 2>&1)" || rc=$?
+        if [ "$rc" = "0" ]; then
+            echo -e "${GREEN}No reveal is pending.${NC}"
+            return 0
+        fi
+        if [ "$rc" != "1" ]; then
+            echo -e "${YELLOW}Could not read the commit store (exit $rc): $out${NC}"
+            echo -e "${YELLOW}Not waiting for reveals. If this node committed in the last 15 minutes, stop here and look.${NC}"
+            break
+        fi
+        if [ "$waited" -ge "$limit" ]; then
+            echo "$out"
+            echo -e "${YELLOW}Commits of this node still wait for their reveal after ${waited}s.${NC}"
+            break
+        fi
+        [ "$waited" -eq 0 ] && echo "$out" && echo -e "${BLUE}Waiting up to ${limit}s for them to be revealed before the node is stopped...${NC}"
+        sleep "$step"
+        waited=$((waited + step))
+    done
+    echo -e "${YELLOW}Stopping the node now can lose those reveals (each one a penalty and a 24-hour block)${NC}"
+    echo -e "${YELLOW}if the node is not back before their rounds end.${NC}"
+    if ask_yes_no "Stop the node and upgrade anyway?" "n" VA_UPGRADE_PROCEED_WITH_PENDING_REVEALS y; then
+        return 0
+    fi
+    return 1
+}
+
 # If arbiter is running, stop it
 if [ $ARBITER_RUNNING -eq 1 ]; then
+    REVEAL_WAIT_RC=0
+    wait_for_pending_reveals || REVEAL_WAIT_RC=$?
+    if [ "$REVEAL_WAIT_RC" != "0" ]; then
+        echo -e "${YELLOW}Nothing was changed and the node is still running. Run the upgrade again when no reveal is pending:${NC}"
+        echo -e "${YELLOW}  cd $TARGET_EXTERNAL_ADAPTER && node scripts/pending-reveals.js${NC}"
+        exit 1
+    fi
     echo -e "${BLUE}Stopping arbiter...${NC}"
     "$TARGET_DIR/stop-arbiter.sh"
     echo -e "${GREEN}Arbiter stopped successfully.${NC}"
@@ -1718,6 +1809,7 @@ echo -e "${BLUE}Starting upgrade process...${NC}"
 
 # Upgrade AI Node
 echo -e "${BLUE}Upgrading AI Node...${NC}"
+CODE_COPY_STARTED=1
 upgrade_component "$REPO_AI_NODE" "$TARGET_AI_NODE" "AI Node" ".env.local .env logs node_modules *.pid .use-next-dev"
 
 # Force clean build by removing any .next folder (the old build, or one copied
@@ -2041,6 +2133,8 @@ if [ -f "$TARGET_EXTERNAL_ADAPTER/package.json" ]; then
     cd "$TARGET_EXTERNAL_ADAPTER" && npm install
     echo -e "${GREEN}External Adapter dependencies installed.${NC}"
 fi
+# From here a failure leaves a node that can be started (cleanup_on_error, M24).
+DEPENDENCIES_INSTALLED=1
 
 # Code Runner dependencies, on a node that runs it. A failure here is the sandbox's, never the
 # upgrade's: the arbiter does not need it for a text request, and the runner's /health and the
@@ -2184,8 +2278,15 @@ if [ -f "$TARGET_AI_NODE/src/scripts/classid-integration.js" ]; then
             fi
         else
             echo -e "${RED}ClassID integration not available: @verdikta/common version does not support classMap${NC}"
-            echo -e "${YELLOW}Please ensure @verdikta/common@latest (v1.3.0+) is installed for ClassID support.${NC}"
-            echo -e "${YELLOW}You can update manually with: cd $TARGET_AI_NODE && npm install @verdikta/common@latest${NC}"
+            # The release to install is the one this node pins, never `latest` (review 2026-12-09):
+            # the three components must read one release, and `latest` is whatever was published last.
+            CLASSID_COMMON_PIN="$(node "$UTIL_DIR/common-pin.js" "$TARGET_AI_NODE" 2>/dev/null || true)"
+            if [ -n "$CLASSID_COMMON_PIN" ]; then
+                echo -e "${YELLOW}This node pins @verdikta/common $CLASSID_COMMON_PIN; what is installed in the AI Node does not provide classMap.${NC}"
+                echo -e "${YELLOW}Reinstall the pinned release: cd $TARGET_AI_NODE && npm install @verdikta/common@$CLASSID_COMMON_PIN --save-exact${NC}"
+            else
+                echo -e "${YELLOW}The AI Node pins no exact @verdikta/common release in package.json: install the one this release of the node names (see its release notes), with --save-exact.${NC}"
+            fi
             MODELS_UPDATED=false
         fi
     else

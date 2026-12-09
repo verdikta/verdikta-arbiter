@@ -9,7 +9,7 @@ name: Code Runner Calibration
 
 on:
   pull_request:
-    branches: [main, master, claude/stake-attestation, 'claude/sa-*']
+    branches: [main, master, beacon, claude/stake-attestation, 'claude/sa-*']
     paths:
       - 'code-runner/**'
       - 'external-adapter/src/codeReview/settlement.js'
@@ -18,7 +18,7 @@ on:
       - 'testing-tool/src/claim-*.js'
       - '.github/workflows/code-runner-calibration.yml'
   push:
-    branches: [main, master, claude/stake-attestation]
+    branches: [main, master, beacon, claude/stake-attestation]
     paths:
       - 'code-runner/**'
       - 'external-adapter/src/codeReview/settlement.js'

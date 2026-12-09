@@ -20,7 +20,7 @@ trap 'rm -rf "$T"' EXIT
 # A copy of the installer tree the scripts can source .env and lib/prompts.sh from.
 mkdir -p "$T/installer/bin" "$T/installer/lib" "$T/installer/config" "$T/installer/util" "$T/chainlink-node" "$T/bin" "$T/home" "$T/install"
 cp "$ROOT/bin/setup-docker.sh" "$ROOT/bin/setup-chainlink.sh" "$T/installer/bin/"
-cp "$ROOT/lib/prompts.sh" "$T/installer/lib/"
+cp "$ROOT/lib/prompts.sh" "$ROOT/lib/private-files.sh" "$T/installer/lib/"
 cp "$ROOT/util/docker-pull-helper.sh" "$T/installer/util/"
 cp "$ROOT/../chainlink-node/config_template.toml" "$T/chainlink-node/" 2>/dev/null || echo 'ChainID = "<CHAIN_ID>"' > "$T/chainlink-node/config_template.toml"
 cat > "$T/installer/.env" <<EOF

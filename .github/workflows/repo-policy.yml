@@ -3,9 +3,9 @@ name: Repository Policy
 # claude/stake-attestation: the stake-attestation integration branch (issue #105).
 on:
   push:
-    branches: [main, master, claude/stake-attestation]
+    branches: [main, master, beacon, claude/stake-attestation]
   pull_request:
-    branches: [main, master, claude/stake-attestation]
+    branches: [main, master, beacon, claude/stake-attestation]
 
 permissions:
   contents: read

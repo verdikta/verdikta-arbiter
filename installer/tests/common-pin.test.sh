@@ -25,6 +25,8 @@ cp "$ROOT/util/common-pin.js" "$T/installer/util/"
 cat > "$T/bin/npm" <<'STUB'
 #!/bin/bash
 echo "npm $*" >> "$NPM_LOG"
+# NPM_FAIL_SPEC: the one `npm install <spec>` that fails (a registry that does not have it)
+if [ -n "${NPM_FAIL_SPEC:-}" ] && [ "$*" = "install $NPM_FAIL_SPEC" ]; then exit 1; fi
 exit 0
 STUB
 chmod +x "$T/bin/npm"
@@ -64,6 +66,33 @@ agree_repo "$T/r" 1.9.0-attest.1 1.9.0-attest.1 '^1.9.0'
 node "$ROOT/util/common-pin.js" --agree "$T/r" >/dev/null 2>&1 && bad "agree: a range in the code runner passed" || ok
 agree_repo "$T/r" 1.9.0-attest.1 1.9.0-attest.1 -
 node "$ROOT/util/common-pin.js" --agree "$T/r" >/dev/null 2>&1 && bad "agree: a missing code runner passed" || ok
+# what is INSTALLED counts too (review 2026-12-09): package.json can name one release while
+# node_modules holds another, and the node then judges with the other one.
+installed() { # installed DIR VERSION — DIR/node_modules/@verdikta/common at VERSION
+    mkdir -p "$1/node_modules/@verdikta/common"
+    printf '{ "name": "@verdikta/common", "version": "%s" }\n' "$2" > "$1/node_modules/@verdikta/common/package.json"
+}
+agree_repo "$T/r" 1.10.0-beacon.1 1.10.0-beacon.1 1.10.0-beacon.1
+for c in ai-node external-adapter code-runner; do installed "$T/r/$c" 1.10.0-beacon.1; done
+out=$(node "$ROOT/util/common-pin.js" --agree "$T/r" 2>&1); rc=$?
+[ "$rc" = 0 ] && [ "$out" = 1.10.0-beacon.1 ] && ok || bad "agree: equal pins, the same release installed → rc=$rc out=$out"
+installed "$T/r/external-adapter" 1.9.2
+out=$(node "$ROOT/util/common-pin.js" --agree "$T/r" 2>&1); rc=$?
+[ "$rc" = 1 ] && ok || bad "agree: the adapter has 1.9.2 installed under a 1.10.0-beacon.1 pin, and the check passed"
+has "agree: names what is installed" "$out" "external-adapter:1.10.0-beacon.1 (installed 1.9.2)"
+hasnt "agree: says nothing of a component that matches" "$out" "ai-node:1.10.0-beacon.1 (installed"
+# a component not installed yet is judged by its pin alone (a fresh checkout, the CI lint job)
+rm -rf "$T/r/external-adapter/node_modules"
+node "$ROOT/util/common-pin.js" --agree "$T/r" >/dev/null 2>&1 && ok || bad "agree: a component without node_modules failed the check"
+# an installed copy that cannot be read is not agreement
+installed "$T/r/code-runner" 1.10.0-beacon.1; printf 'not json' > "$T/r/code-runner/node_modules/@verdikta/common/package.json"
+out=$(node "$ROOT/util/common-pin.js" --agree "$T/r" 2>&1); rc=$?
+[ "$rc" = 1 ] && ok || bad "agree: an unreadable installed copy passed"
+has "agree: names the unreadable copy" "$out" "code-runner:1.10.0-beacon.1 (installed unreadable)"
+# the single-component form is the pin alone, as before
+installed "$T/p2" 0.0.1; component "$T/p2" 1.10.0-beacon.1
+[ "$(node "$ROOT/util/common-pin.js" "$T/p2")" = 1.10.0-beacon.1 ] && ok || bad "common-pin <dir> no longer prints the pin"
+
 # and the real repository agrees
 out=$(node "$ROOT/util/common-pin.js" --agree "$ROOT/.."); rc=$?
 [ "$rc" = 0 ] && ok || bad "agree: this repository's components disagree: $out"
@@ -77,7 +106,7 @@ run_install() { # run_install SPEC [VERDIKTA_COMMON_VERSION]
     component "$T/adapter" "$1"
     : > "$T/npm.log"
     PATH="$T/bin:$PATH" NPM_LOG="$T/npm.log" INSTALLER_DIR="$T/installer" ADAPTER_DIR="$T/adapter" \
-    VERDIKTA_COMMON_VERSION="${2:-}" \
+    VERDIKTA_COMMON_VERSION="${2:-}" NPM_FAIL_SPEC="${3:-}" \
     bash -c '
         set -e
         GREEN= YELLOW= RED= BLUE= NC=
@@ -105,6 +134,18 @@ has   "install range: finished"         "$out" "REACHED-END"
 
 out=$(run_install '^1.7.0' beta)
 has   "install range: follows the preference" "$out" "npm install @verdikta/common@beta"
+
+# A release that cannot be installed is the end of the install: no other release in its place
+# (review 2026-12-09; it was `npm install @verdikta/common@latest` "as fallback").
+out=$(run_install '^1.7.0' beta '@verdikta/common@beta')
+has   "install fails: tried the preference"  "$out" "npm install @verdikta/common@beta"
+hasnt "install fails: no other release"      "$out" "npm install @verdikta/common@latest"
+hasnt "install fails: does not go on"        "$out" "REACHED-END"
+has   "install fails: non-zero"              "$out" "rc=1"
+hasnt "install block: no fallback text"      "$block" "as fallback"
+# The upgrade's hint names the pinned release, never `latest`.
+grep -q 'npm install @verdikta/common@latest\${NC}' "$UPGRADE" && bad "upgrade-arbiter.sh still tells the operator to npm install @verdikta/common@latest" || ok
+grep -q 'npm install @verdikta/common@\$CLASSID_COMMON_PIN --save-exact' "$UPGRADE" && ok || bad "upgrade-arbiter.sh's hint does not name the pinned release"
 
 # --- upgrade-arbiter.sh: the dev-folder reinstall, under errexit and the ERR trap
 ublock=$(awk '/^# Force reinstall in DEV AI Node/{p=1} /^echo -e "\$\{GREEN\}@verdikta\/common force-reinstalled in dev folder/{p=0} p{print}' "$UPGRADE")

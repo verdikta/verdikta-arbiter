@@ -312,7 +312,13 @@ cd <install-dir>/external-adapter && node scripts/pending-reveals.js   # exit 0:
 ```
 
 It lists the commits of the last 15 minutes that have no reveal yet (`--within-minutes 60` for
-rounds with an hour's timeout). A commit that was not promoted is never revealed and stays on the
+rounds with an hour's timeout). The upgrade runs the same check before it stops the node and waits
+up to 5 minutes (`VERDIKTA_UPGRADE_REVEAL_WAIT`, seconds; `0` does not wait) for the list to empty.
+If commits still wait after that it asks whether to go on (interactive default: no, nothing is
+changed and the node keeps running; unattended: `VA_UPGRADE_PROCEED_WITH_PENDING_REVEALS`, default
+`y`, because a node with steady traffic always has a commit younger than the window). An
+installation from before this check has no script to run, and its first upgrade does not wait.
+A commit that was not promoted is never revealed and stays on the
 list until the window passes; the list holds no salt or result. Records expire 3 days after
 their commit and are removed every 15 minutes. The upgrade does not touch the directory. Set
 `COMMIT_STORE_DIR` in `external-adapter/.env` to keep it elsewhere (move the files with it while
@@ -767,14 +773,30 @@ default `y`).
 
 If upgrade fails after the process starts, the script prints guidance and references any created backup directory.
 
-To restore from backup manually:
+A node that was running is started again after a failure, with one exception: when the failure
+falls between the copy of the new code and the end of `npm install` in the AI Node and the
+adapter, the node is left **stopped**. New source on the old `node_modules` is a combination nobody
+released, and its answers would go on chain under your stake. Run the upgrade again, or finish by
+hand (`npm install` in `ai-node` and `external-adapter`, then `start-arbiter.sh`), or restore.
+
+To restore from backup manually, keep three directories from the failed installation, not from the
+backup: they hold state the node wrote after the backup was made.
+
+- `commit-store/`: the salts of commits that wait for their reveal. An older copy loses them, and
+  each lost reveal is a penalty and a 24-hour block.
+- `health-chains/`: which health jobs are registered on chain.
+- `code-runner-state/`: the code runner's state and maintenance lock.
 
 ```bash
-rm -rf <install-dir>
-cp -r <backup-dir> <install-dir>
+<install-dir>/stop-arbiter.sh
+mv <install-dir> <install-dir>.failed
+cp -a <backup-dir> <install-dir>
+for d in commit-store health-chains code-runner-state; do
+  if [ -e <install-dir>.failed/$d ]; then rm -rf <install-dir>/$d; cp -a <install-dir>.failed/$d <install-dir>/$d; fi
+done
 ```
 
-Then start services again:
+Then start services again, and remove `<install-dir>.failed` once the node is healthy:
 
 ```bash
 <install-dir>/start-arbiter.sh

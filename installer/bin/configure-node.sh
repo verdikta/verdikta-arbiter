@@ -20,6 +20,19 @@ NC='\033[0m' # No Color
 
 echo -e "${BLUE}Configuring Multi-Arbiter Node Jobs and Bridges for Verdikta Validator Node...${NC}"
 
+# Everything this script keeps in a temporary place is a credential: the Chainlink session cookie,
+# and (for re-authorization) a copy of the owner's private key beside the code hardhat runs with it.
+# One directory from mktemp, 0700, removed on any exit. Until 2026-12 these were
+# a cookie file of a fixed name in /tmp (world-readable) and /tmp/reauth_keys_<pid>, a name any
+# local user could create first and fill with their own hardhat config (review 2026-12-09, M13).
+PRIVATE_TMP="$(mktemp -d "${TMPDIR:-/tmp}/verdikta-configure.XXXXXXXX")" || {
+    echo -e "${RED}Error: could not create a private temporary directory.${NC}"
+    exit 1
+}
+chmod 700 "$PRIVATE_TMP"
+trap 'rm -rf "$PRIVATE_TMP"' EXIT
+COOKIE_FILE="$PRIVATE_TMP/chainlink_cookies.txt"
+
 # Load environment variables
 if [ -f "$INSTALLER_DIR/.env" ]; then
     source "$INSTALLER_DIR/.env"
@@ -120,15 +133,15 @@ source "$INSTALLER_DIR/lib/prompts.sh"
 # Function to login to Chainlink node API and get session cookie (for bridge creation)
 login_to_chainlink() {
     # Get CSRF token
-    CSRF_TOKEN=$(curl -sS -c /tmp/chainlink_cookies.txt "http://localhost:6688/login" | grep csrf | sed -E 's/.*content="([^"]+)".*/\1/')
+    CSRF_TOKEN=$(curl -sS -c "$COOKIE_FILE" "http://localhost:6688/login" | grep csrf | sed -E 's/.*content="([^"]+)".*/\1/')
     
     # Login and get session cookie
-    LOGIN_RESPONSE=$(printf '{"email":"%s","password":"%s"}' "$API_EMAIL" "$API_PASSWORD" | curl -sS -b /tmp/chainlink_cookies.txt -c /tmp/chainlink_cookies.txt -X POST -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF_TOKEN" -d @- "http://localhost:6688/sessions")
+    LOGIN_RESPONSE=$(printf '{"email":"%s","password":"%s"}' "$API_EMAIL" "$API_PASSWORD" | curl -sS -b "$COOKIE_FILE" -c "$COOKIE_FILE" -X POST -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF_TOKEN" -d @- "http://localhost:6688/sessions")
     
     # Check if login was successful
     if echo "$LOGIN_RESPONSE" | grep -q "error"; then
         echo -e "${RED}Error: Failed to login to Chainlink node. Response: $LOGIN_RESPONSE${NC}"
-        rm -f /tmp/chainlink_cookies.txt
+        rm -f "$COOKIE_FILE"
         return 1
     fi
     
@@ -153,7 +166,7 @@ if [ "$DETECTED_ARBITER_COUNT" -eq 1 ] && [ "$DEFAULT_COUNT_SOURCE" = "default" 
     echo -e "${BLUE}Detecting existing arbiter configuration...${NC}"
     
     # Get list of existing Verdikta AI Arbiter jobs
-    jobs_response=$(curl -sS -b /tmp/chainlink_cookies.txt "http://localhost:6688/v2/jobs" 2>/dev/null)
+    jobs_response=$(curl -sS -b "$COOKIE_FILE" "http://localhost:6688/v2/jobs" 2>/dev/null)
     
     if [ $? -eq 0 ] && [ -n "$jobs_response" ]; then
         existing_count=$(echo "$jobs_response" | python3 -c "
@@ -281,10 +294,10 @@ BRIDGE_NAME="verdikta-ai"
 BRIDGE_URL="http://$HOST_IP:8080/evaluate"
 
 # Get CSRF token for bridge creation
-CSRF_TOKEN=$(grep -i "csrf" /tmp/chainlink_cookies.txt | cut -f 7)
+CSRF_TOKEN=$(grep -i "csrf" "$COOKIE_FILE" | cut -f 7)
 
 # Create bridge
-BRIDGE_RESPONSE=$(curl -sS -b /tmp/chainlink_cookies.txt -X POST -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF_TOKEN" -d "{\"name\":\"$BRIDGE_NAME\",\"url\":\"$BRIDGE_URL\",\"confirmations\":0,\"minimumContractPayment\":\"0\"}" "http://localhost:6688/v2/bridge_types")
+BRIDGE_RESPONSE=$(curl -sS -b "$COOKIE_FILE" -X POST -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF_TOKEN" -d "{\"name\":\"$BRIDGE_NAME\",\"url\":\"$BRIDGE_URL\",\"confirmations\":0,\"minimumContractPayment\":\"0\"}" "http://localhost:6688/v2/bridge_types")
 
 # Brief delay after bridge creation to avoid rate limits
 echo -e "${BLUE}Waiting briefly to avoid rate limits...${NC}"
@@ -294,16 +307,16 @@ sleep 2
 if echo "$BRIDGE_RESPONSE" | grep -q "errors"; then
     if echo "$BRIDGE_RESPONSE" | grep -q "already exists"; then
         echo -e "${YELLOW}Bridge '$BRIDGE_NAME' already exists. Updating...${NC}"
-        BRIDGE_RESPONSE=$(curl -sS -b /tmp/chainlink_cookies.txt -X PATCH -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF_TOKEN" -d "{\"name\":\"$BRIDGE_NAME\",\"url\":\"$BRIDGE_URL\",\"confirmations\":0,\"minimumContractPayment\":\"0\"}" "http://localhost:6688/v2/bridge_types/$BRIDGE_NAME")
+        BRIDGE_RESPONSE=$(curl -sS -b "$COOKIE_FILE" -X PATCH -H "Content-Type: application/json" -H "X-CSRF-Token: $CSRF_TOKEN" -d "{\"name\":\"$BRIDGE_NAME\",\"url\":\"$BRIDGE_URL\",\"confirmations\":0,\"minimumContractPayment\":\"0\"}" "http://localhost:6688/v2/bridge_types/$BRIDGE_NAME")
         if echo "$BRIDGE_RESPONSE" | grep -q "errors"; then
             echo -e "${RED}Error: Failed to update bridge. Response: $BRIDGE_RESPONSE${NC}"
-            rm -f /tmp/chainlink_cookies.txt
+            rm -f "$COOKIE_FILE"
             exit 1
         fi
         echo -e "${GREEN}Bridge updated successfully.${NC}"
     else
         echo -e "${RED}Error: Failed to create bridge. Response: $BRIDGE_RESPONSE${NC}"
-        rm -f /tmp/chainlink_cookies.txt
+        rm -f "$COOKIE_FILE"
         exit 1
     fi
 else
@@ -353,7 +366,7 @@ create_chainlink_job_direct() {
     fi
     
     # Create job using existing session cookies
-    local job_response=$(curl -sS -b /tmp/chainlink_cookies.txt \
+    local job_response=$(curl -sS -b "$COOKIE_FILE" \
         -X POST \
         -H "Content-Type: application/json" \
         -d @"$temp_json" \
@@ -448,7 +461,7 @@ delete_existing_jobs() {
     echo -e "${BLUE}Checking for existing Verdikta AI Arbiter jobs to remove...${NC}"
     
     # Get list of all jobs from Chainlink node
-    local jobs_response=$(curl -sS -b /tmp/chainlink_cookies.txt "http://localhost:6688/v2/jobs")
+    local jobs_response=$(curl -sS -b "$COOKIE_FILE" "http://localhost:6688/v2/jobs")
     
     if [ $? -ne 0 ]; then
         echo -e "${YELLOW}Warning: Could not retrieve job list for cleanup. Continuing...${NC}"
@@ -479,7 +492,7 @@ except Exception as e:
                 echo -e "${YELLOW}  Deleting: $job_name (ID: $job_id)${NC}"
                 
                 # Delete the job
-                local delete_response=$(curl -sS -b /tmp/chainlink_cookies.txt \
+                local delete_response=$(curl -sS -b "$COOKIE_FILE" \
                     -X DELETE \
                     "http://localhost:6688/v2/jobs/$job_id")
                 
@@ -718,8 +731,7 @@ EOL
 echo -e "${GREEN}Job information saved to: $JOB_INFO_DIR/multi_arbiter_job_info.txt${NC}"
 
 # Final cleanup
-rm -f /tmp/chainlink_cookies.txt
-rm -f /tmp/job_spec_escaped_*.json
+rm -f "$COOKIE_FILE"
 echo -e "${BLUE}Multi-arbiter configuration process completed.${NC}"
 
 # Re-authorize all keys with operator contract if keys were created
@@ -769,8 +781,10 @@ else
             echo -e "${BLUE}Re-authorizing all keys with operator contract...${NC}"
             
             # Create temporary directory for re-authorization
-            TEMP_REAUTH_DIR="/tmp/reauth_keys_$$"
+            # inside the private directory made at the top (0700, removed by the EXIT trap)
+            TEMP_REAUTH_DIR="$PRIVATE_TMP/reauth_keys"
             mkdir -p "$TEMP_REAUTH_DIR/scripts"
+            chmod 700 "$TEMP_REAUTH_DIR"
             
             # Copy necessary files for re-authorization
             ARBITER_OPERATOR_SRC_DIR="$(dirname "$INSTALLER_DIR")/arbiter-operator"
@@ -799,12 +813,14 @@ else
                     BASE_SEPOLIA_RPC_URL="$REAUTH_RPC_URL"
                 fi
 
-                cat > "$TEMP_REAUTH_DIR/.env" << EOL
+                # 0600 from its first byte (the subshell's umask), not after the key is in it
+                ( umask 077; cat > "$TEMP_REAUTH_DIR/.env" << EOL
 PRIVATE_KEY=$REAUTH_PRIVATE_KEY
 INFURA_API_KEY=$INFURA_API_KEY
 BASE_SEPOLIA_RPC_URL=$BASE_SEPOLIA_RPC_URL
 BASE_MAINNET_RPC_URL=$BASE_MAINNET_RPC_URL
 EOL
+                )
                 chmod 600 "$TEMP_REAUTH_DIR/.env"
                 
                 # Install minimal dependencies for hardhat

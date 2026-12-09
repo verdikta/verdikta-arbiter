@@ -14,7 +14,7 @@ name: Code Runner Calibration (clear valid)
 on:
   workflow_dispatch:
   pull_request:
-    branches: [main, master, claude/stake-attestation, 'claude/sa-*']
+    branches: [main, master, beacon, claude/stake-attestation, 'claude/sa-*']
     paths:
       - 'code-runner/calibration/cases/clear-valid/**'
       - 'code-runner/calibration/listings/**'
@@ -22,7 +22,7 @@ on:
       - 'code-runner/calibration/run.js'
       - '.github/workflows/code-runner-calibration-clear-valid.yml'
   push:
-    branches: [main, master, claude/stake-attestation]
+    branches: [main, master, beacon, claude/stake-attestation]
     paths:
       - 'code-runner/calibration/cases/clear-valid/**'
       - 'code-runner/calibration/listings/**'

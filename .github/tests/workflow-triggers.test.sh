@@ -27,7 +27,7 @@ is() { # is FILE EXPR EXPECTED_JSON MESSAGE
 for f in e2e.yml repo-policy.yml secret-scan.yml code-runner.yml code-runner-calibration.yml installer.yml external-adapter.yml; do
     [ -f "$WF/$f" ] && ok || { bad "$f is missing"; continue; }
     for ev in pull_request push; do
-        for b in main master "$INTEGRATION"; do
+        for b in main master beacon "$INTEGRATION"; do
             is "$f" "on.dig('$ev', 'branches').to_a.include?('$b')" true "$ev does not run for branch $b"
         done
     done
