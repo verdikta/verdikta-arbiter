@@ -40,6 +40,7 @@ const { readMember, utf8, looksLikePatch, jsonObject } = require('./archiveMembe
 const { readMachineLines } = require('./addendum');
 const { buildCodeReviewInvalidVerdict, buildCodeReviewPriorDuplicateVerdict } = require('./verdict');
 const { devTrustActive } = require('./config');
+const { MAX_JSON_DEPTH, jsonDepthExceeds } = require('../utils/jsonDepth');
 
 /** Assumption A8: the bridge does not tell the EA the request's class, and code-premium is not enabled. */
 const CODE_CLASS = 'code-standard';
@@ -84,6 +85,8 @@ function maxPatchBytes(spec) {
 function jsonValue(bytes) {
   const text = utf8(bytes);
   if (text === null) return { problem: 'is not valid UTF-8' };
+  // counted on the text, before the engine parses it: its own limit depends on the host (utils/jsonDepth.js)
+  if (jsonDepthExceeds(text)) return { problem: `nests arrays and objects more than ${MAX_JSON_DEPTH} deep` };
   try {
     return { value: JSON.parse(text) };
   } catch (_error) {

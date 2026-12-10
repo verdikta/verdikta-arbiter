@@ -23,6 +23,7 @@ const {
   submissionOverAttachmentLimits
 } = require('../utils/bcidValidation');
 const { workBudgetFromEnv, halfAttachmentBudget } = require('../utils/workBudget');
+const { safeStringify } = require('../utils/jsonDepth');
 const {
   installCidFetchCache,
   cidFetchCacheOptionsFromEnv,
@@ -778,7 +779,7 @@ const MAX_JUSTIFICATION_BYTES = 200_000;
 const SHORTENED = 'This justification was shortened by the arbiter: the full document was over its size limit.';
 
 function clipText(value, max) {
-  const text = typeof value === 'string' ? value : (value === undefined || value === null ? '' : JSON.stringify(value));
+  const text = typeof value === 'string' ? value : (value === undefined || value === null ? '' : safeStringify(value));
   return text.length > max ? `${text.slice(0, max)}… (${text.length - max} more characters)` : text;
 }
 

@@ -8,6 +8,7 @@ const fs = require('fs');
 const { readEvidenceFile, resolveAttachmentPath, isUnsafeEvidenceError } = require('../utils/evidenceBoundary');
 const { WorkBudgetError, isWorkBudgetError, workBudgetFromEnv, assertJuryBudget, assertPromptBudget } = require('../utils/workBudget');
 const { validServiceToken } = require('../utils/serviceAuth');
+const { safeStringify } = require('../utils/jsonDepth');
 
 // Initialize verdikta-common client for logging
 const verdikta = createClient({
@@ -459,10 +460,10 @@ class AIClient {
           }
           // Check response data for provider-related error messages even if status is not 400
           else if (error.response?.data) {
-            const errorDataString = JSON.stringify(error.response.data).toLowerCase();
+            const errorDataString = safeStringify(error.response.data).toLowerCase();
             if (errorDataString.includes('provider') && (errorDataString.includes('invalid') || errorDataString.includes('not found') || errorDataString.includes('unknown')) ){
               isProviderError = true;
-              providerErrorMessage = error.response.data?.error || error.response.data?.message || JSON.stringify(error.response.data);
+              providerErrorMessage = error.response.data?.error || error.response.data?.message || safeStringify(error.response.data);
             }
           }
           // Also check the basic error message itself

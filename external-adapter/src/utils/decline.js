@@ -27,7 +27,7 @@ const BLAME = Object.freeze({
 });
 
 const MODE = Object.freeze({
-  UNREACHABLE: 1, // a gateway answered that the content is not there (404, 410), after the adapter kept trying (60 s by default)
+  UNREACHABLE: 1, // every gateway asked answered that the content is not there (404, 410), after the adapter kept trying (60 s by default)
   TOO_LARGE: 2    // the CID's own root block declares a file over the IPFS byte cap (proven)
 });
 // Until 2026-12-06 mode 1 was every fetch failure that was not a 429 or 5xx, timeouts and refused
@@ -74,6 +74,40 @@ function isNotFound(error) {
 }
 
 /**
+ * What each gateway answered, when the failed fetch says so: `gatewayOutcomes` (recorded by
+ * services/persistentFetch.js over all its attempts, each gateway's latest answer) or, from
+ * @verdikta/common 1.10.0-beacon.2, the fetch error's own `gateways`. Null when neither is there.
+ */
+function gatewayAnswers(error) {
+  for (let e = error, depth = 0; e && depth < 4; e = e.cause, depth++) {
+    if (Array.isArray(e.gatewayOutcomes)) return e.gatewayOutcomes;
+  }
+  for (let e = error, depth = 0; e && depth < 4; e = e.cause, depth++) {
+    if (Array.isArray(e.gateways)) return e.gateways;
+  }
+  return null;
+}
+
+/**
+ * Review 2026-12-09, second round: the cause chain holds only the LAST gateway's error
+ * (@verdikta/common's sweep keeps no other), so one gateway answering 410 after the others had been
+ * rate-limited or had timed out was "the content is not there", and the same answers in another
+ * order were not. Gateway trouble is never evidence (above), wherever in the sweep it was. So when
+ * the per-gateway answers are known, a decline needs not-found (404, 410) as the latest answer of
+ * EVERY gateway that was asked, and at least one gateway asked. This only narrows: it is checked
+ * after the two tests on the cause chain, never in their place.
+ *
+ * The limit that remains: when the answers are not known (a fetch that did not go through the
+ * adapter's recording wrapper, a client without `_tryGateway`), the last gateway's error decides,
+ * as before.
+ */
+function everyAskedGatewaySaysNotFound(error) {
+  const answers = gatewayAnswers(error);
+  if (answers === null) return true; // not known: the older rule stands
+  return answers.length > 0 && answers.every((answer) => answer && (answer.status === 404 || answer.status === 410));
+}
+
+/**
  * The decline for an error of a commit run, or null when the run should stay errored.
  * @returns {[number, number] | null} [blame, mode]
  */
@@ -91,7 +125,7 @@ function declineFor(error, env = process.env) {
   if (isGatewayTrouble(error)) return null;
   // "Unreachable" is for content a gateway looked for and said it does not have, after the
   // adapter kept trying (services/persistentFetch.js). Anything else is not evidence (above).
-  return isNotFound(error) ? [blame, MODE.UNREACHABLE] : null;
+  return isNotFound(error) && everyAskedGatewaySaysNotFound(error) ? [blame, MODE.UNREACHABLE] : null;
 }
 
 module.exports = { BLAME, MODE, markFetchFailure, declineFor };

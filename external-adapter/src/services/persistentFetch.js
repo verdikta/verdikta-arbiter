@@ -46,6 +46,71 @@ function isGatewayTrouble(error) {
   return false;
 }
 
+/** What one gateway said, in the fewest words: `{ host, status }` for an HTTP answer, else `{ host, code }`. */
+function gatewayOutcome(gateway, error) {
+  let host = String(gateway).slice(0, 200);
+  try { host = new URL(String(gateway)).host; } catch { /* not a URL: the text as it is */ }
+  const message = error && typeof error.message === 'string' ? error.message : '';
+  const status = /^HTTP error! status: (\d{3})$/.exec(message);
+  if (status) return { host, status: Number(status[1]) };
+  if (error && error.name === 'AbortError') return { host, code: 'TIMEOUT' };
+  return { host, code: error && typeof error.code === 'string' ? error.code.slice(0, 40) : 'ERROR' };
+}
+
+/**
+ * Record what every gateway answered while a persistent fetch runs (review 2026-12-09, second
+ * round). @verdikta/common 1.10.0-beacon.1's fetch error carries only the LAST gateway's error of
+ * its last sweep, so "dweb.link said 410" looked the same whether the other gateways had said 404
+ * too or had been rate-limited, and a decline blamed the submission on one gateway's word
+ * (utils/decline.js). The client's `_tryGateway` (one gateway, one CID) is wrapped on the instance:
+ * the adapter pins common exactly, and where the method is not there nothing is recorded and
+ * decline.js keeps its older rule. From 1.10.0-beacon.2 the error carries `gateways` itself.
+ *
+ * Per CID the LATEST outcome of each gateway is kept: a gateway that was rate-limited and then
+ * skipped while it cooled down still counts as rate-limited.
+ * @returns {{ begin(cid: string): void, end(cid: string): Array<{host: string, status?: number, code?: string}>|null }|null}
+ */
+function recordGatewayOutcomes(client) {
+  if (!client || typeof client._tryGateway !== 'function') return null;
+  const running = new Map(); // cid -> Map(host -> outcome)
+  const original = client._tryGateway;
+  client._tryGateway = async function recordedTryGateway(args) {
+    const record = (error) => {
+      const byHost = args && running.get(String(args.cid));
+      if (!byHost) return;
+      const outcome = gatewayOutcome(args.gateway, error);
+      byHost.delete(outcome.host);
+      byHost.set(outcome.host, outcome);
+    };
+    let result;
+    try {
+      result = await original.apply(this, arguments);
+    } catch (error) {
+      record(error);
+      throw error;
+    }
+    if (result && !result.buffer && result.error) record(result.error);
+    return result;
+  };
+  return {
+    begin(cid) { running.set(String(cid), new Map()); },
+    end(cid) {
+      const byHost = running.get(String(cid));
+      running.delete(String(cid));
+      return byHost ? [...byHost.values()] : null;
+    }
+  };
+}
+
+function attachGatewayOutcomes(error, outcomes) {
+  // Nothing recorded means the fetch never reached `_tryGateway` (another client, a refusal before
+  // any gateway was asked): not known, so nothing is attached and decline.js keeps its older rule.
+  if (!outcomes || outcomes.length === 0 || !error || typeof error !== 'object') return;
+  try {
+    Object.defineProperty(error, 'gatewayOutcomes', { value: outcomes, enumerable: false, configurable: true });
+  } catch { /* a frozen error: nothing is attached, and decline.js keeps its older rule */ }
+}
+
 /**
  * @param {(cid: string) => Promise<any>} fetcher
  * @param {object} [o]
@@ -53,18 +118,26 @@ function isGatewayTrouble(error) {
  * @param {object} [o.logger]
  * @param {() => number} [o.now]
  * @param {(ms: number) => Promise<void>} [o.sleep]
+ * @param {object|null} [o.recorder] from recordGatewayOutcomes: the error this gives up with then
+ *   carries `gatewayOutcomes`, each gateway's latest answer over all the attempts
  * @returns {(cid: string) => Promise<any>}
  */
-function persistentFetch(fetcher, { persistMs = persistMsFromEnv(), logger = null, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+function persistentFetch(fetcher, { persistMs = persistMsFromEnv(), logger = null, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), recorder = null } = {}) {
   return async function fetchPersistently(cid) {
     const start = now();
     let delay = FIRST_DELAY_MS;
+    if (recorder) recorder.begin(cid);
     for (let attempt = 1; ; attempt++) {
       try {
-        return await fetcher(cid);
+        const content = await fetcher(cid);
+        if (recorder) recorder.end(cid);
+        return content;
       } catch (error) {
         const left = persistMs - (now() - start);
-        if (isFinal(error) || left <= 0) throw error;
+        if (isFinal(error) || left <= 0) {
+          if (recorder) attachGatewayOutcomes(error, recorder.end(cid));
+          throw error;
+        }
         const wait = Math.min(delay, left);
         if (logger && logger.warn) {
           logger.warn(`IPFS fetch of ${String(cid).slice(0, 80)} failed (try ${attempt}): ${String(error && error.message).slice(0, 160)}; trying again in ${wait} ms, for up to ${Math.round(left / 1000)} s more`);
@@ -76,4 +149,4 @@ function persistentFetch(fetcher, { persistMs = persistMsFromEnv(), logger = nul
   };
 }
 
-module.exports = { persistentFetch, persistMsFromEnv, isFinal, isGatewayTrouble, DEFAULT_PERSIST_MS };
+module.exports = { persistentFetch, persistMsFromEnv, isFinal, isGatewayTrouble, recordGatewayOutcomes, gatewayOutcome, DEFAULT_PERSIST_MS };

@@ -36,6 +36,7 @@ const {
   extractEvidenceArchive, readEvidenceTextSync, isUnsafeEvidenceError, UnsafeEvidenceError
 } = require('./evidenceBoundary');
 const { WorkBudgetError, isWorkBudgetError, workBudgetFromEnv } = require('./workBudget');
+const { assertJsonDepth, safeStringify } = require('./jsonDepth');
 
 const FULL_SCORE = 1000000; // scores are micro-probabilities summing to 1,000,000
 
@@ -221,7 +222,8 @@ async function validateBCIDArchive(extractedPath, { cid, expectedName, validator
     return error;
   };
 
-  // 1. manifest.json must exist, be of a size worth reading (sized BEFORE it is read: H2), and be JSON
+  // 1. manifest.json must exist, be of a size worth reading (sized BEFORE it is read: H2), nest no
+  //    deeper than any arbiter's stack can follow (counted on the text, BEFORE it is parsed), and be JSON
   let manifestText;
   try {
     manifestText = readIfExists(extractedPath, 'manifest.json',
@@ -231,6 +233,11 @@ async function validateBCIDArchive(extractedPath, { cid, expectedName, validator
   }
   if (manifestText === null) {
     throw fail(CHECKS.MANIFEST_MISSING, 'the archive contains no manifest.json');
+  }
+  try {
+    assertJsonDepth(manifestText, 'manifest.json');
+  } catch (err) {
+    throw classify(err);
   }
   let manifest;
   try {
@@ -506,28 +513,35 @@ function buildMalformedSubmissionVerdict(primaryManifest, malformedBCIDs) {
   const oneNumber = outcomes.length === 1;
   const scores = outcomes.map((outcome, index) => ({ outcome, score: index === 0 && !oneNumber ? FULL_SCORE : 0 }));
 
+  // Nothing here may throw, whatever the archive held: a throw is an errored run on this arbiter
+  // beside a verdict on the others. A manifest reaches this point only with its nesting bounded
+  // (validateBCIDArchive checks the text before parsing it); safeStringify does not rely on that,
+  // and `plain` writes anything that is not a string the same way (a nested array in a template
+  // literal is a recursive join).
+  const plain = (value) => (typeof value === 'string' ? value : safeStringify(value));
+  const firstOutcome = plain(outcomes[0]);
   const details = malformedBCIDs.map((err) => {
     const lines = [
-      `- Archive "${err.expectedName || 'bCID'}" (CID ${err.cid})`,
-      `  Failed check: ${err.check}`,
-      `  Reason: ${err.reason}`
+      `- Archive "${plain(err.expectedName || 'bCID')}" (CID ${plain(err.cid)})`,
+      `  Failed check: ${plain(err.check)}`,
+      `  Reason: ${truncate(plain(err.reason), MAX_REASON + 60)}`
     ];
     if (err.manifest) {
-      lines.push(`  manifest.json found: ${truncate(JSON.stringify(err.manifest))}`);
+      lines.push(`  manifest.json found: ${truncate(safeStringify(err.manifest))}`);
     }
     return lines.join('\n');
   }).join('\n');
 
   const justification = [
     oneNumber
-      ? `Verdict: ${outcomes[0]} = 0 (deterministic, not an AI judgement).`
-      : `Verdict: ${outcomes[0]} (deterministic, not an AI judgement).`,
+      ? `Verdict: ${firstOutcome} = 0 (deterministic, not an AI judgement).`
+      : `Verdict: ${firstOutcome} (deterministic, not an AI judgement).`,
     '',
     'The submitted-work archive could not be evaluated because it is malformed. ' +
     'Every arbiter applies the same structural checks before any AI model sees the ' +
     (oneNumber
-      ? `content, so the round scores it 0 for "${outcomes[0]}" instead of stalling.`
-      : `content, so the round settles on the first outcome ("${outcomes[0]}") instead of stalling.`),
+      ? `content, so the round scores it 0 for "${firstOutcome}" instead of stalling.`
+      : `content, so the round settles on the first outcome ("${firstOutcome}") instead of stalling.`),
     '',
     'What was wrong:',
     details,

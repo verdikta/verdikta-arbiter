@@ -338,6 +338,7 @@ changes verdicts, so it is a fleet-wide upgrade and not a per-node setting.
 |---|---|
 | `manifest.json` | 512 KiB |
 | The primary file (by `filename` or by `hash`) | 512 KiB |
+| JSON nesting of `manifest.json` and of the primary file | arrays and objects at most 32 deep, counted on the file's text after the size check and before it is parsed (`archive-over-work-limits`). A claim's JSON members are held to the same depth |
 | `query` | 32,000 characters (requester), 10,000 (submission) |
 | `references` | 64 items, 500 characters each, and together 32,000 characters (requester) or 10,000 (submission) |
 | One `outcomes` entry | 200 characters |
@@ -345,6 +346,11 @@ changes verdicts, so it is a fleet-wide upgrade and not a per-node setting.
 | Archive | 2,000 entries, and never more than its bytes can hold (46 bytes an entry); 256 MiB inflated |
 | An entry's path | 255 bytes a component, 1,024 bytes in all |
 | Archive structure | no path that is both a file and a directory, no file entry with a directory's name, no file reference that names a directory, every entry inflates without error |
+| Archive records | every central-directory record describes bytes the archive holds: sizes and the local-header offset are non-negative integers (a `0xffffffff` marker needs its zip64 value), the offset points at a local file header, the compressed data ends inside the archive, and the entries together declare no more compressed bytes than the archive has (`unsafe-evidence-reference`) |
+
+A directory entry of the archive is checked and not created: a directory exists in the extracted
+archive when a file is in it, as in `@verdikta/common`'s extractor. An archive that wraps its content
+in one folder is read from that folder, whatever empty directories it lists beside it.
 
 ---
 

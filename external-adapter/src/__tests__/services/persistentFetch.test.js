@@ -93,3 +93,79 @@ describe('declines after a failed fetch', () => {
     expect(declineFor(markFetchFailure(wrapped('file too large', { code: 'IPFS_TOO_LARGE' }), 0), {})).toBeNull();
   });
 });
+
+// Review 2026-12-09, second round (the reviewer's p9.js): common's sweep surfaces only the LAST
+// gateway's error, so which gateway happened to be asked last decided whether a hunter was blamed.
+describe('a decline needs not-found from every gateway that was asked', () => {
+  const IPFSClient = require('@verdikta/common/src/services/ipfsClient.js');
+  const { recordGatewayOutcomes } = require('../../services/persistentFetch');
+  const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+  const CID = 'bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy';
+  const [P, I, D] = IPFSClient.DEFAULT_IPFS_GATEWAYS;
+  const timeout = () => Object.assign(new Error('The user aborted a request.'), { name: 'AbortError' });
+
+  /** The real client of the pinned common, each gateway answering from `answers` (a status, or an Error to throw). */
+  async function failedFetch(answers, { persistMs = 0, rounds = null } = {}) {
+    const client = new IPFSClient({ retryOptions: { retries: 1, minTimeout: 1, maxTimeout: 2, factor: 1 }, maxFetchMs: 5000 }, quiet);
+    let round = 0;
+    client._tryGateway = async ({ gateway }) => {
+      const a = (rounds ? rounds[Math.min(round, rounds.length - 1)] : answers)[gateway];
+      if (a instanceof Error) throw a;
+      if (a === 429) client._cooldownFrom(gateway, { headers: { get: () => '60' } });
+      return { error: new Error(`HTTP error! status: ${a}`) };
+    };
+    const c = clock();
+    const fetcher = async (cid) => { try { return await client.fetchFromIPFS(cid); } finally { round++; } };
+    const fetch = persistentFetch(fetcher, { persistMs, now: c.now, sleep: c.sleep, recorder: recordGatewayOutcomes(client) });
+    const error = await fetch(CID).catch((e) => e);
+    // archiveService.getArchive wraps what the client threw
+    return Object.assign(new Error('Unable to fetch archive from IPFS.'), { cause: error });
+  }
+  const decline = (error) => declineFor(markFetchFailure(error, 1), {});
+
+  it('every gateway says 404 (or 410): declined, as before', async () => {
+    const error = await failedFetch({ [P]: 404, [I]: 404, [D]: 410 });
+    expect(error.cause.gatewayOutcomes.map((o) => o.status)).toEqual([404, 404, 410]);
+    expect(error.cause.gatewayOutcomes.map((o) => o.host)).toEqual([P, I, D].map((g) => new URL(g).host));
+    expect(decline(error)).toEqual([BLAME.SUBMISSION, MODE.UNREACHABLE]);
+  });
+
+  it('the last gateway says 404 or 410 after the others were rate-limited, failed or timed out: nobody is blamed', async () => {
+    expect(decline(await failedFetch({ [P]: 429, [I]: 504, [D]: 404 }))).toBeNull();
+    const error = await failedFetch({ [P]: 429, [I]: timeout(), [D]: 410 });
+    expect(error.cause.message).toMatch(/status: 410/); // all the cause chain says
+    expect(error.cause.gatewayOutcomes).toEqual(expect.arrayContaining([{ host: new URL(I).host, code: 'TIMEOUT' }]));
+    expect(decline(error)).toBeNull();
+    expect(decline(await failedFetch({ [P]: 404, [I]: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }), [D]: 404 }))).toBeNull();
+  });
+
+  it('the order of the gateways no longer matters: trouble last is not a decline either', async () => {
+    expect(decline(await failedFetch({ [P]: 404, [I]: 404, [D]: 504 }))).toBeNull();
+  });
+
+  it('over the attempts each gateway\'s latest answer counts: a rate-limited gateway that is then skipped stays trouble, one that recovers to 404 does not', async () => {
+    const skipped = await failedFetch(null, { persistMs: 3000, rounds: [{ [P]: 429, [I]: 404, [D]: 404 }, { [P]: 404, [I]: 404, [D]: 404 }] });
+    // P cools down for 60 s and is not asked again: its last word is the 429
+    expect(skipped.cause.gatewayOutcomes.find((o) => o.host === new URL(P).host)).toEqual({ host: new URL(P).host, status: 429 });
+    expect(decline(skipped)).toBeNull();
+    const recovered = await failedFetch(null, { persistMs: 3000, rounds: [{ [P]: 404, [I]: timeout(), [D]: 404 }, { [P]: 404, [I]: 404, [D]: 404 }] });
+    expect(decline(recovered)).toEqual([BLAME.SUBMISSION, MODE.UNREACHABLE]);
+  });
+
+  it('common 1.10.0-beacon.2\'s own list (`gateways` on the fetch error) is read the same way; with no list the last error decides, as before', () => {
+    const withList = (gateways) => Object.assign(new Error('Unable to fetch archive from IPFS.'), { cause: Object.assign(wrapped('HTTP error! status: 404'), { gateways }) });
+    expect(decline(withList([{ host: 'a', status: 404 }, { host: 'b', status: 410 }]))).toEqual([BLAME.SUBMISSION, MODE.UNREACHABLE]);
+    expect(decline(withList([{ host: 'a', status: 404 }, { host: 'b', code: 'TIMEOUT' }]))).toBeNull();
+    expect(decline(withList([{ host: 'a', status: 404 }, { host: 'b', status: 429 }]))).toBeNull();
+    expect(decline(withList([]))).toBeNull();
+    expect(decline(wrapped('HTTP error! status: 404'))).toEqual([BLAME.SUBMISSION, MODE.UNREACHABLE]);
+    // the list never widens: every gateway 404 in the list, but the chain shows trouble or no not-found
+    expect(declineFor(markFetchFailure(Object.assign(wrapped('HTTP error! status: 503'), { gateways: [{ host: 'a', status: 404 }] }), 1), {})).toBeNull();
+    expect(declineFor(markFetchFailure(Object.assign(wrapped('socket hang up'), { gateways: [{ host: 'a', status: 404 }] }), 1), {})).toBeNull();
+  });
+
+  it('a client without _tryGateway is left alone, and nothing is recorded', () => {
+    expect(recordGatewayOutcomes({ fetchFromIPFS() {} })).toBeNull();
+    expect(recordGatewayOutcomes(null)).toBeNull();
+  });
+});

@@ -23,7 +23,7 @@
  * archive is never kept either.
  */
 
-const { persistentFetch, persistMsFromEnv } = require('./persistentFetch');
+const { persistentFetch, persistMsFromEnv, recordGatewayOutcomes } = require('./persistentFetch');
 const { AsyncLocalStorage } = require('async_hooks');
 
 // Carries the job's run tag into fetches made by library code, which has no
@@ -217,7 +217,9 @@ function installCidFetchCache(ipfsClient, options = {}) {
   const cache = new CidFetchCache(options);
   if (ipfsClient && typeof ipfsClient.fetchFromIPFS === 'function') {
     // each fetch keeps trying for a while before it fails (services/persistentFetch.js)
-    const raw = persistentFetch(ipfsClient.fetchFromIPFS.bind(ipfsClient), { persistMs: options.persistMs, logger: options.logger });
+    // and what each gateway answered is kept for the decline rule (utils/decline.js)
+    const recorder = recordGatewayOutcomes(ipfsClient);
+    const raw = persistentFetch(ipfsClient.fetchFromIPFS.bind(ipfsClient), { persistMs: options.persistMs, logger: options.logger, recorder });
     ipfsClient.fetchFromIPFS = (cid) => {
       // An evaluation given up at its deadline (services/asyncRuns.js) still runs: it cannot be
       // interrupted, but it starts no further download.

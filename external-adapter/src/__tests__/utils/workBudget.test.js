@@ -151,8 +151,10 @@ describe('archive limits', () => {
     const data = lyingSizes(bomb(8 * 1024 * 1024));
     const budget = { ...DEFAULT_WORK_BUDGET, maxExtractedBytes: 1024 * 1024 };
     const error = await extractEvidenceArchive(service, data, 'archive.zip', temp, budget).catch(e => e);
-    expect(error).toBeInstanceOf(Error);
-    expect(write).not.toHaveBeenCalled();
+    expect(isWorkBudgetError(error)).toBe(true);
+    // Since the second review round each entry is inflated once, to disk, and counted as it is
+    // written: the writing step runs, stops at the limit, and what it wrote is removed.
+    expect(write).toHaveBeenCalledTimes(1);
     expect(fs.readdirSync(temp)).toEqual([]);
   });
 

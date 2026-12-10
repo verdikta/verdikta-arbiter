@@ -12,9 +12,11 @@
  */
 const fs = require('fs');
 const path = require('path');
+const { Transform } = require('stream');
 const { pipeline } = require('stream/promises');
 const unzipper = require('unzipper');
 const { WorkBudgetError, workBudgetFromEnv, assertPrimaryContentBudget } = require('./workBudget');
+const { assertJsonDepth } = require('./jsonDepth');
 
 // What a ZIP entry's path may be: a property of the archive's bytes, so the same on every arbiter.
 // A component over 255 bytes cannot be created on any file system the node runs on (ENAMETOOLONG,
@@ -239,7 +241,8 @@ async function assertManifestReferences(manifest, root, budget = workBudgetFromE
  * fetched here first (the handler's cached client, so common's own fetch is then served from memory)
  * and held to the same limits. Without one there is nothing to measure and null is returned.
  *
- * Throws WorkBudgetError over a limit. A fetch failure propagates as it came (transient). Text that
+ * Throws WorkBudgetError over a limit (the file's size, then how deep its text nests, then its
+ * references and outcomes). A fetch failure propagates as it came (transient). Text that
  * is not JSON is returned unparsed: saying so is the schema's job.
  * `role` ('primary' for the requester's package, else a submission) picks the limit on the references together.
  * @returns {Promise<{text: string, parsed?: object}|null>} null when there is no primary file to read
@@ -266,6 +269,8 @@ async function assertPrimaryFileBudget(manifest, root, { budget = workBudgetFrom
   } else {
     return null;
   }
+  // nesting is bounded on the text, before anything parses it (utils/jsonDepth.js)
+  assertJsonDepth(text, 'the primary file');
   let parsed;
   try {
     parsed = JSON.parse(text);
@@ -277,46 +282,16 @@ async function assertPrimaryFileBudget(manifest, root, { budget = workBudgetFrom
 }
 
 /**
- * The requester's package (and a single-CID archive), before common reads it: manifest.json sized
- * and its references confined, the primary file sized and bounded.
+ * The requester's package (and a single-CID archive), before common reads it: manifest.json sized,
+ * its nesting bounded and its references confined, the primary file sized and bounded.
  */
 async function assertSafeManifest(root, { budget = workBudgetFromEnv(), fetchFromIPFS } = {}) {
   const text = await readEvidenceFile([root], { filename: 'manifest.json' }, 'utf8',
     { maxBytes: budget.maxManifestBytes, what: 'manifest.json' });
+  assertJsonDepth(text, 'manifest.json');
   const manifest = JSON.parse(text);
   await assertManifestReferences(manifest, root, budget);
   await assertPrimaryFileBudget(manifest, root, { budget, fetchFromIPFS, role: 'primary' });
-}
-
-/**
- * Inflate every file entry once, counting the bytes and writing nothing, and stop at the cap. The
- * sizes a ZIP declares can be false, and entries may overlap (one compressed run read by many
- * entries), so only the inflated bytes are a bound on what extraction would write to disk.
- */
-async function assertInflatedSize(entries, maxBytes) {
-  let total = 0;
-  for (const entry of entries) {
-    if (entry.type === 'Directory') continue;
-    await new Promise((resolve, reject) => {
-      const stream = entry.stream();
-      let done = false;
-      const finish = (error) => {
-        if (done) return;
-        done = true;
-        if (error) reject(error); else resolve();
-      };
-      stream.on('data', (chunk) => {
-        total += chunk.length;
-        if (total > maxBytes) {
-          stream.destroy();
-          finish(new WorkBudgetError(`the archive inflates to more than ${maxBytes} bytes`));
-        }
-      });
-      stream.on('error', (error) => finish(unreadableEntry(error) || error));
-      stream.on('end', () => finish());
-      stream.on('close', () => finish());
-    });
-  }
 }
 
 /**
@@ -392,12 +367,110 @@ function assertEntryPath(value) {
   }
 }
 
+const ZIP_LOCAL_HEADER = 0x04034b50;
+const ZIP_LOCAL_HEADER_BYTES = 30;
+const ZIP_SIZE_MARKER = 0xffffffff; // "the real value is in the zip64 extra field"
+
+const isCount = (value) => Number.isSafeInteger(value) && value >= 0;
+
+/**
+ * Every central-directory record must describe bytes the archive holds, checked on the fields as
+ * unzipper 0.12.3 left them and BEFORE any entry is opened (review 2026-12-09, second round).
+ *
+ * Why: `entry.stream()` asks its source for `30 + 1000 + name + extra + compressedSize` bytes from
+ * the local header's offset (Open/directory.js). A record that declares 0xffffffff with no zip64
+ * extra field leaves `compressedSize` undefined (parseExtraField.js), the length is NaN, and the
+ * buffer source reads a falsy length as "to the end of the buffer" (Open/index.js): every entry
+ * then copied the rest of the archive before it read its own few bytes. 1,000 such entries in a
+ * 6 MB archive held the event loop for 15 s, and no inflated-size limit saw it (the output is tiny).
+ *
+ * Refused, as properties of the archive's bytes:
+ *  - a compressed size, uncompressed size or local-header offset that is not a non-negative integer
+ *    after unzipper's parsing (the 0xffffffff marker without a zip64 value, or a zip64 value past
+ *    2^53);
+ *  - an offset where no local file header is (the 30 bytes are not in the archive, or do not start
+ *    with its signature);
+ *  - compressed data that would run past the archive's end, counted from the end of that local
+ *    header (its own name and extra lengths); so no declared compressed size exceeds the archive;
+ *  - a record of 0 compressed bytes whose LOCAL header carries the 0xffffffff marker with no zip64
+ *    value: unzipper takes the sizes from the local header then (Open/unzip.js), and the same
+ *    undefined size came back as a TypeError nobody could type;
+ *  - entries that together declare more compressed bytes than the archive has: entries that share
+ *    one compressed run. No ZIP tool writes them, and with them the bytes buffered are entries x
+ *    archive again.
+ * What unzipper buffers for one entry is then at most its own compressed size plus 1,030 bytes and
+ * its name and extra field, and for all entries at most twice the archive plus 1,030 bytes each.
+ * @param {Array<object>} entries - `directory.files` of unzipper.Open.buffer(data)
+ * @param {Buffer} data - the archive
+ */
+function assertEntryExtents(entries, data) {
+  const refuse = (why) => new UnsafeEvidenceError(`a ZIP entry cannot be read (${why})`, { deterministic: true });
+  if (!Buffer.isBuffer(data)) data = Buffer.from(data);
+  const size = data.length;
+  let compressed = 0;
+  for (const entry of entries) {
+    const { compressedSize, uncompressedSize, offsetToLocalFileHeader: at } = entry;
+    if (!isCount(compressedSize) || !isCount(uncompressedSize) || !isCount(at)) {
+      throw refuse('it declares a size or an offset that is not a number');
+    }
+    if (at + ZIP_LOCAL_HEADER_BYTES > size || data.readUInt32LE(at) !== ZIP_LOCAL_HEADER) {
+      throw refuse('its offset does not point at a local file header');
+    }
+    const nameLength = data.readUInt16LE(at + 26);
+    const extraLength = data.readUInt16LE(at + 28);
+    const start = at + ZIP_LOCAL_HEADER_BYTES + nameLength + extraLength;
+    if (start + compressedSize > size) {
+      throw refuse('its compressed data runs past the end of the archive');
+    }
+    if (compressedSize === 0 && data.readUInt32LE(at + 18) === ZIP_SIZE_MARKER &&
+        !isCount(localZip64CompressedSize(data, at, start))) {
+      throw refuse('its local header declares a size that is not a number');
+    }
+    compressed += compressedSize;
+    if (compressed > size) {
+      throw refuse('the entries declare more compressed bytes together than the archive holds');
+    }
+  }
+}
+
+/**
+ * The compressed size a local header's zip64 extra field gives, read as unzipper's parseExtraField
+ * reads it (the first 0x0001 field; the uncompressed size comes first when it carries the marker
+ * too), or undefined when there is none.
+ */
+function localZip64CompressedSize(data, at, start) {
+  const end = Math.min(start, data.length);
+  let field = at + ZIP_LOCAL_HEADER_BYTES + data.readUInt16LE(at + 26);
+  while (field + 4 <= end) {
+    if (data.readUInt16LE(field) === 0x0001) {
+      const value = field + 4 + (data.readUInt32LE(at + 22) === ZIP_SIZE_MARKER ? 8 : 0);
+      return value + 8 <= end ? Number(data.readBigUInt64LE(value)) : undefined;
+    }
+    field += 4 + data.readUInt16LE(field + 2);
+  }
+  return undefined;
+}
+
 /**
  * What extraction will write, decided from the inspected entries alone and before anything is
- * written: the directories (named, or implied by a file's path) and one entry per file path. A
- * path named twice keeps its last entry, as extraction in entry order always did. A path that is
- * both a file and a directory, or a file entry named like a directory, cannot be written and is a
+ * written: one entry per file path. A path named twice keeps its last entry, as extraction in
+ * entry order always did. A path that is both a file and a directory (named as one, or implied by
+ * another file's path), or a file entry named like a directory, cannot be written and is a
  * property of the archive (it used to fail in the extractor: an error, not a verdict).
+ *
+ * Directory entries are checked and then NOT written (review 2026-12-09, second round): a
+ * directory exists on disk when a file is in it, as in @verdikta/common's extractor (1.10.0-beacon.1
+ * and beacon.2). While they were created, an archive that wraps its content in one folder and also
+ * lists an empty top-level directory was no longer read from that folder (normalizeExtractedPath
+ * saw two folders), and a valid submission was judged to have no manifest.json.
+ *
+ * Names are compared as exact strings: the deployment target is a case-sensitive file system
+ * (Linux: ext4, xfs, overlayfs) with no Unicode normalisation, where `README` and `readme`, or an
+ * NFC and an NFD spelling of one name, are different files, as they are in the archive. On a
+ * case-insensitive or normalising file system (macOS, Windows) two such entries would be one file
+ * and the later would replace the earlier: do not run an arbiter on one. They are not refused
+ * here, because archives made on Linux do hold such pairs and a refusal would be a new rule for
+ * every arbiter.
  */
 function planExtraction(entries) {
   const directories = new Set();
@@ -425,17 +498,40 @@ function planExtraction(entries) {
       throw new UnsafeEvidenceError('a ZIP path is both a file and a directory', { deterministic: true });
     }
   }
-  return { directories: [...directories], files: [...files] };
+  return { files: [...files] };
 }
 
-/** Write the planned entries, and nothing else, under `extractPath`. Failures here are the disk's. */
-async function writeInspectedEntries(plan, extractPath) {
+/**
+ * Write the planned files, and nothing else, under `extractPath`: each entry is inflated ONCE,
+ * straight to disk, and the bytes are counted as they come against `maxBytes` for the whole
+ * archive (the sizes a ZIP declares can be false, so only the inflated bytes are a bound). A
+ * directory is made for a file that is in it. Over the limit is a WorkBudgetError and an entry the
+ * archive's own bytes make unreadable an UnsafeEvidenceError (unreadableEntry); any other failure
+ * is the disk's and stays what it was. The caller removes what was written when this fails.
+ */
+async function writeInspectedEntries(plan, extractPath, maxBytes = Infinity) {
   await fs.promises.mkdir(extractPath, { recursive: true });
-  for (const directory of plan.directories) {
-    await fs.promises.mkdir(path.join(extractPath, ...directory.split('/')), { recursive: true });
-  }
+  let total = 0;
+  const made = new Set([extractPath]);
   for (const [relative, entry] of plan.files) {
-    await pipeline(entry.stream(), fs.createWriteStream(path.join(extractPath, ...relative.split('/'))));
+    const target = path.join(extractPath, ...relative.split('/'));
+    const parent = path.dirname(target);
+    if (!made.has(parent)) {
+      await fs.promises.mkdir(parent, { recursive: true });
+      made.add(parent);
+    }
+    const meter = new Transform({
+      transform(chunk, _encoding, callback) {
+        total += chunk.length;
+        if (total > maxBytes) callback(new WorkBudgetError(`the archive inflates to more than ${maxBytes} bytes`));
+        else callback(null, chunk);
+      }
+    });
+    try {
+      await pipeline(entry.stream(), meter, fs.createWriteStream(target));
+    } catch (error) {
+      throw unreadableEntry(error) || error;
+    }
   }
 }
 
@@ -463,7 +559,9 @@ async function normalizeExtractedPath(extractPath) {
 }
 
 /**
- * Inspect ZIP paths/types, entry count and inflated size, then write exactly the inspected entries.
+ * Inspect the ZIP's entries (count, the bytes each record points at, paths, types, declared size),
+ * then write exactly the inspected entries, counting what they inflate to. Whatever was written is
+ * removed when the archive is refused or the writing fails.
  * `archiveService` is not used to extract (see the top of this file); the parameter stays so that
  * every caller still names the service whose archive this is.
  * @returns {Promise<string>} the directory to read the archive from
@@ -475,19 +573,25 @@ async function extractEvidenceArchive(archiveService, data, name, destination, b
   if (directory.files.length > entryLimit) {
     throw new WorkBudgetError(`the archive has ${directory.files.length} entries (at most ${entryLimit})`);
   }
+  assertEntryExtents(directory.files, data);
   const plan = planExtraction(directory.files);
   let declared = 0;
-  for (const entry of directory.files) declared += Number(entry.uncompressedSize) || 0;
+  for (const entry of directory.files) declared += entry.uncompressedSize;
   if (declared > budget.maxExtractedBytes) {
     throw new WorkBudgetError(`the archive declares ${declared} bytes (at most ${budget.maxExtractedBytes})`);
   }
-  await assertInflatedSize(directory.files, budget.maxExtractedBytes);
   // name is supplied by the adapter, never by a manifest. Still reject any
   // path component before it becomes part of a path.
   assertRelativePath(name);
   if (name.includes('/')) throw new UnsafeEvidenceError('invalid archive name');
   const extractPath = path.join(destination, path.basename(name, path.extname(name)));
-  await extraction.write(plan, extractPath);
+  try {
+    await extraction.write(plan, extractPath, budget.maxExtractedBytes);
+  } catch (error) {
+    // nothing of a refused or half-written archive stays on disk
+    await fs.promises.rm(extractPath, { recursive: true, force: true }).catch(() => {});
+    throw error;
+  }
   const extracted = await normalizeExtractedPath(extractPath);
   const realDestination = fs.realpathSync(destination);
   if (!fs.lstatSync(extracted).isDirectory() || !isWithin(realDestination, fs.realpathSync(extracted))) {
@@ -500,6 +604,6 @@ module.exports = {
   UnsafeEvidenceError, isUnsafeEvidenceError, assertBareCID, assertRelativePath,
   resolveEvidenceFile, resolveAttachmentPath, readEvidenceFile, readEvidenceTextSync,
   assertManifestReferences, assertSafeManifest, assertPrimaryFileBudget, assertZipRecordCount, extractEvidenceArchive,
-  planExtraction, MAX_ENTRY_NAME_BYTES, MAX_ENTRY_PATH_BYTES,
+  planExtraction, assertEntryExtents, MAX_ENTRY_NAME_BYTES, MAX_ENTRY_PATH_BYTES,
   _extraction: extraction
 };

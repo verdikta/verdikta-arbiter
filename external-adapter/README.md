@@ -117,7 +117,7 @@ AI_TIMEOUT=300000              # Request timeout when calling the AI Node (ms)
 # over its half is refused, a submission over its half gets the malformed-submission verdict.
 # A commit run whose input cannot be fetched answers with a decline, [blame, mode], which the
 # aggregator counts (src/utils/decline.js; blame 1 the question, 2 the submitted work, 0 other
-# material; mode 1 a gateway says it is not there, 2 the CID proves it is over the download cap). EA_DECLINE=0 answers nothing, as before.
+# material; mode 1 every gateway asked says it is not there, 2 the CID proves it is over the download cap). EA_DECLINE=0 answers nothing, as before.
 # EA_DECLINE=1
 # EA_MAX_MODEL_CALLS=30
 # EA_MAX_ITERATIONS=3

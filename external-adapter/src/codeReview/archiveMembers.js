@@ -12,6 +12,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { MAX_JSON_DEPTH, jsonDepthExceeds } = require('../utils/jsonDepth');
 
 const MAX_NAME_LENGTH = 255;
 
@@ -111,6 +112,8 @@ function looksLikePatch(bytes) {
 function jsonObject(bytes) {
   const text = utf8(bytes);
   if (text === null) return { problem: 'is not valid UTF-8' };
+  // counted on the text, before the engine parses it: its own limit depends on the host (utils/jsonDepth.js)
+  if (jsonDepthExceeds(text)) return { problem: `nests arrays and objects more than ${MAX_JSON_DEPTH} deep` };
   let value;
   try {
     value = JSON.parse(text);
