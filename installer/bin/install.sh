@@ -1316,6 +1316,15 @@ echo "For troubleshooting, consult the documentation in the installer/docs direc
 echo "To back up your installation, run: bash $INSTALL_DIR/installer/util/backup-restore.sh backup"
 echo "To check arbiter health: bash $INSTALL_DIR/arbiter-doctor.sh"
 
+# The Chainlink credential files (secrets.toml, .api): where they could not be made private to
+# the operator and the container, say so here, in the summary, not in one line that scrolled
+# past during setup-chainlink.sh (second review 2026-12-09, item 3). The doctor repeats it.
+if [ -f "$INSTALLER_DIR/lib/private-files.sh" ] && [ -n "${NETWORK_TYPE:-}" ] && [ -d "$HOME/.chainlink-${NETWORK_TYPE}" ]; then
+    # shellcheck source=../lib/private-files.sh
+    source "$INSTALLER_DIR/lib/private-files.sh"
+    CREDENTIAL_FILES_NOTE="$(report_container_private_files "$HOME/.chainlink-${NETWORK_TYPE}")" || echo -e "\n${YELLOW}${CREDENTIAL_FILES_NOTE}${NC}"
+fi
+
 # Post-install invariants check — best-effort, advisory only.
 # Only runs if services were actually started: otherwise every service check
 # would FAIL purely because nothing is listening.

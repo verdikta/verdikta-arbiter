@@ -2097,7 +2097,7 @@ fix is informational, refusing one costs the hunter nothing: the report says
      to a run that arrives just then. The wait is bounded by the time the
      run's own deadline leaves beyond `runSeconds` and the scan (a run admitted
      after a wait has its whole time), by `CODE_RUNNER_SLOT_WAIT_SECONDS`
-     (default 180; `0` refuses at once, as before) and by 8 runs in line; past
+     (default 180; `0` refuses at once, as before) and by 3 runs in line; past
      any of them the answer is `admission_refused`, as it was. After the wait
      every check is made again (the lock, the daemon, the memory): a run
      refused then hands the slot to the next. A caller that leaves while its

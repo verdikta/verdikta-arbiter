@@ -66,6 +66,93 @@ fi
 printf 'x\n' > "$P/api3"
 ( PATH="$P/bin"; VERDIKTA_ASSUME_DOCKER_UIDS=host container_private_file "$P/api3" 2>/dev/null ); rc=$?
 [ "$rc" = "1" ] && [ "$(mode "$P/api3")" = "644" ] && ok || bad "without setfacl: status $rc, mode $(mode "$P/api3") (want 1 and 644)"
+
+# ── Second review 2026-12-09, item 3 ──
+# write_private_file replaces the file, it does not rewrite it: a descriptor opened while the old
+# file was 0644 keeps reading the OLD content, a link at the name is replaced, nothing is left over.
+( umask 022; echo "old secret" > "$P/sec" ); chmod 644 "$P/sec"
+exec 9< "$P/sec"
+echo "NEW-KEYSTORE-PASSWORD" | write_private_file "$P/sec"
+held="$(cat <&9)"; exec 9<&-
+[ "$held" = "old secret" ] && ok || bad "a descriptor opened before the write reads: $held"
+[ "$(cat "$P/sec")" = "NEW-KEYSTORE-PASSWORD" ] && [ "$(mode "$P/sec")" = "600" ] && ok || bad "write_private_file over an existing file: $(mode "$P/sec") $(cat "$P/sec")"
+ln -s "$P/elsewhere" "$P/link"; echo x | write_private_file "$P/link"
+[ ! -e "$P/elsewhere" ] && [ ! -L "$P/link" ] && [ "$(cat "$P/link")" = "x" ] && ok || bad "write_private_file wrote through a symbolic link"
+mkdir "$P/dir"; echo x | write_private_file "$P/dir" 2>/dev/null && bad "write_private_file accepted a directory" || ok
+echo x | write_private_file "$P/no-such-dir/f" 2>/dev/null && bad "write_private_file reported success without a directory" || ok
+[ -z "$(find "$P" -maxdepth 1 -name '.*.??????' ! -name '.' )" ] && ok || bad "write_private_file left a temporary file: $(find "$P" -maxdepth 1 -name '.*.??????')"
+grep -qE 'cat > "\$file"' "$ROOT/lib/private-files.sh" && bad "write_private_file writes into the existing file again" || ok
+
+# container_private_file_state reads the EFFECTIVE right, and the report says each case plainly.
+mkdir "$P/cl"; ( umask 022; echo k > "$P/cl/secrets.toml"; echo l > "$P/cl/.api" ); chmod 644 "$P/cl/secrets.toml" "$P/cl/.api"
+[ "$(container_private_file_state "$P/cl/secrets.toml")" = "world" ] && ok || bad "a 0644 file is $(container_private_file_state "$P/cl/secrets.toml"), not world"
+[ "$(container_private_file_state "$P/cl/none")" = "missing" ] && ok || bad "a missing file is not 'missing'"
+out="$(report_container_private_files "$P/cl" "setfacl is not installed")"; rc=$?
+[ "$rc" = "1" ] && ok || bad "the report returns $rc for two 0644 files"
+grep -q "secrets.toml is readable by EVERY user of this host" <<<"$out" && grep -q "keystore password and the database password" <<<"$out" && ok || bad "the report does not say what a 0644 secrets.toml means: $out"
+grep -q "\.api is readable by EVERY user" <<<"$out" && grep -q "login of the Chainlink node" <<<"$out" && ok || bad "the report does not say what a 0644 .api means"
+grep -q "setfacl is not installed" <<<"$out" && grep -q "private-files.sh apply $P/cl" <<<"$out" && ok || bad "the report gives neither the reason nor the command"
+# Without setfacl the reason is named, and the tool's own exit status says "not private".
+out="$( PATH="$P/bin"; VERDIKTA_ASSUME_DOCKER_UIDS=host container_private_file "$P/cl/.api" 2>&1; echo "why=$PRIVATE_FILE_WHY" )"
+grep -q "why=setfacl is not installed" <<<"$out" && ok || bad "no setfacl: the reason is not kept: $out"
+chmod 600 "$P/cl/secrets.toml" "$P/cl/.api"; command -v setfacl >/dev/null 2>&1 && setfacl -b "$P/cl/secrets.toml" "$P/cl/.api" 2>/dev/null
+[ "$(container_private_file_state "$P/cl/.api")" = "closed" ] && ok || bad "0600 without an entry is $(container_private_file_state "$P/cl/.api"), not closed"
+if VERDIKTA_ASSUME_DOCKER_UIDS=host container_private_file "$P/cl/secrets.toml" 2>/dev/null; then
+    [ "$(container_private_file_state "$P/cl/secrets.toml")" = "private" ] && ok || bad "after container_private_file: $(container_private_file_state "$P/cl/secrets.toml")"
+    chmod 600 "$P/cl/secrets.toml"   # the mask goes to ---, the entry stays listed
+    [ "$(container_private_file_state "$P/cl/secrets.toml")" = "masked" ] && ok || bad "chmod 600 after the ACL is $(container_private_file_state "$P/cl/secrets.toml"), not masked"
+    out="$(report_container_private_files "$P/cl")"
+    grep -q "no longer grants anything" <<<"$out" && grep -q "will not start the next time" <<<"$out" && ok || bad "the report does not explain a masked entry: $out"
+    out="$(VERDIKTA_ASSUME_DOCKER_UIDS=host bash "$ROOT/lib/private-files.sh" apply "$P/cl" 2>&1)"; rc=$?
+    [ "$rc" = "0" ] && grep -q "private (you and the Chainlink container)" <<<"$out" && ok || bad "apply: rc=$rc $out"
+    bash "$ROOT/lib/private-files.sh" check "$P/cl" >/dev/null && ok || bad "check does not pass after apply"
+else
+    [ "$(mode "$P/cl/secrets.toml")" = "644" ] && ok || bad "no ACL possible here, and secrets.toml is $(mode "$P/cl/secrets.toml")"
+    bash "$ROOT/lib/private-files.sh" check "$P/cl" >/dev/null && bad "check passes with a 0644 file" || ok
+fi
+bash "$ROOT/lib/private-files.sh" 2>/dev/null; [ "$?" = "2" ] && ok || bad "the tool without a command does not exit 2"
+
+# The upgrade applies it to the node's own Chainlink directory (it reached fresh installs only),
+# under the ERR trap, and repeats a fallback in its summary; install and setup say it as well.
+U="$ROOT/bin/upgrade-arbiter.sh"
+grep -qE '^source "\$INSTALLER_DIR/lib/private-files.sh"$' "$U" && ok || bad "upgrade-arbiter.sh does not source lib/private-files.sh"
+block="$(awk '/^CREDENTIAL_FILES_NOTE=""$/{p=1} /^# This node.s API credentials, not whichever/{p=0} p{print}' "$U")"
+[ -n "$block" ] && ok || bad "could not extract the upgrade's credential-file block"
+progress=$(grep -nE '^UPGRADE_IN_PROGRESS=0$' "$U" | tail -1 | cut -d: -f1); at=$(grep -nE '^CREDENTIAL_FILES_NOTE=""$' "$U" | cut -d: -f1)
+[ -n "$at" ] && [ "$at" -lt "$progress" ] && ok || bad "the credential-file block is not inside the upgrade"
+grep -qE '^if \[ -n "\$\{CREDENTIAL_FILES_NOTE:-\}" \]; then$' "$U" && ok || bad "the upgrade's summary does not repeat the credential-file note"
+upgrade_block() { # upgrade_block HOME [PATH] -> the block's output under the script's trap semantics
+    HOME="$1" NETWORK_TYPE=testnet TARGET_DIR="/opt/node" VERDIKTA_ASSUME_DOCKER_UIDS=host bash -c '
+        [ -n "$4" ] && PATH="$4"
+        set -e
+        trap "echo TRAP-FIRED; exit 9" ERR
+        GREEN= YELLOW= RED= BLUE= NC=
+        . "$1/lib/private-files.sh"
+        eval "$2"
+        echo "NOTE=[$CREDENTIAL_FILES_NOTE]"
+        echo "REACHED-END"
+    ' _ "$ROOT" "$block" "" "${2:-}" 2>&1
+}
+mkdir -p "$P/home/.chainlink-testnet"; ( umask 022; echo k > "$P/home/.chainlink-testnet/secrets.toml"; echo l > "$P/home/.chainlink-testnet/.api" )
+mkdir "$P/tools"; for tool in bash chmod cat stat grep cut head basename dirname ls mktemp mv rm; do ln -s "$(command -v $tool)" "$P/tools/$tool"; done
+out="$(upgrade_block "$P/home" "$P/tools")"    # no setfacl on this PATH: the fallback
+grep -q "REACHED-END" <<<"$out" && ! grep -q "TRAP-FIRED" <<<"$out" && ok || bad "upgrade, no setfacl: the block ended the upgrade: $out"
+grep -q "readable by EVERY user" <<<"$out" && grep -q "setfacl is not installed" <<<"$out" && ok || bad "upgrade, no setfacl: not said plainly: $out"
+grep -q "bash /opt/node/installer/lib/private-files.sh apply" <<<"$out" && ok || bad "upgrade: the command names another copy of the tool: $out"
+grep -q "^NOTE=\[WARNING" <<<"$out" && ok || bad "upgrade, no setfacl: nothing kept for the summary"
+[ "$(mode "$P/home/.chainlink-testnet/.api")" = "644" ] && ok || bad "upgrade, no setfacl: .api is $(mode "$P/home/.chainlink-testnet/.api"): the container could not read it"
+out="$(upgrade_block "$P/home")"
+grep -q "REACHED-END" <<<"$out" && ! grep -q "TRAP-FIRED" <<<"$out" && ok || bad "upgrade: the block ended the upgrade: $out"
+if [ "$(container_private_file_state "$P/home/.chainlink-testnet/secrets.toml")" = "private" ]; then
+    [ "$(container_private_file_state "$P/home/.chainlink-testnet/.api")" = "private" ] && ok || bad "upgrade: .api was not made private"
+    grep -q "^NOTE=\[\]$" <<<"$out" && grep -q "private to you and the Chainlink container" <<<"$out" && ok || bad "upgrade: private files, and a note all the same: $out"
+else
+    grep -q "^NOTE=\[WARNING" <<<"$out" && ok || bad "upgrade: files not private and nothing said: $out"
+fi
+out="$(upgrade_block "$P/no-home")"
+grep -q "REACHED-END" <<<"$out" && grep -q "^NOTE=\[\]$" <<<"$out" && ok || bad "upgrade without a Chainlink directory: $out"
+grep -qE '^CREDENTIAL_FILES_NOTE="\$\(report_container_private_files "\$CHAINLINK_DIR" ' "$ROOT/bin/setup-chainlink.sh" && ok || bad "setup-chainlink.sh does not report the credential files at its end"
+grep -qE 'report_container_private_files "\$HOME/\.chainlink-\$\{NETWORK_TYPE\}"' "$ROOT/bin/install.sh" && ok || bad "install.sh's summary does not report the credential files"
 rm -rf "$P"
 
 # ── The credential files are 0600 under an ordinary umask ──

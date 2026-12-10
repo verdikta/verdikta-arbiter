@@ -318,6 +318,9 @@ If commits still wait after that it asks whether to go on (interactive default: 
 changed and the node keeps running; unattended: `VA_UPGRADE_PROCEED_WITH_PENDING_REVEALS`, default
 `y`, because a node with steady traffic always has a commit younger than the window). An
 installation from before this check has no script to run, and its first upgrade does not wait.
+The node keeps taking new requests during the wait: the adapter has no mode that refuses new
+commits while it still serves reveals, so on a busy node the list does not empty however long the
+wait is, and the upgrade says so when the wait ends. Pick a quiet hour instead of a longer wait.
 A commit that was not promoted is never revealed and stays on the
 list until the window passes; the list holds no salt or result. Records expire 3 days after
 their commit and are removed every 15 minutes. The upgrade does not touch the directory. Set
@@ -501,6 +504,19 @@ During upgrade, the script:
   a component whose `package.json` pins one exact release (the stake-attestation
   prerelease, for example) keeps it whatever `VERDIKTA_COMMON_VERSION` says
   (`installer/util/common-pin.js`)
+- checks that the AI Node, the External Adapter and the Code Runner pin, and have installed, one
+  `@verdikta/common` release (`common-pin.js --agree <install-dir>`). A mismatch is a **failed
+  upgrade and the node is not started**: fix it in place (`npm install` in the component named,
+  `npm ci --omit=dev` for the Code Runner) and run the upgrade again, or restore the backup with
+  the steps printed. `VERDIKTA_UPGRADE_ALLOW_COMMON_MISMATCH=1` lets the upgrade go on with a
+  warning, for an emergency only
+- makes the Chainlink credential files (`~/.chainlink-<net>/secrets.toml`, `.api`) private to you
+  and the Chainlink container (0600 plus an ACL entry for uid 14933), as a fresh install does.
+  Where that is not possible (no `setfacl`: install the `acl` package; a file system without ACLs;
+  a rootless or user-namespaced Docker) they stay 0644, readable by every user of the host, and
+  the summary and the doctor (`sec.credential_files`) say so. Do not `chmod 600` these files
+  afterwards: that clears the ACL mask and the container cannot read them at its next start
+  (repair: `bash <install-dir>/installer/lib/private-files.sh apply ~/.chainlink-<net>`)
 - can auto-integrate ClassID model pool updates into AI Node config
 - can check/download missing Ollama models (optional)
 

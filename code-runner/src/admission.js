@@ -41,8 +41,14 @@ const { passProblem } = require('./conformance');
 
 const nullLog = { info() {}, warn() {}, error() {}, debug() {} };
 
-/** Runs that may wait for a slot at once: each holds its request (megabytes) and its caller's connection. */
-const MAX_SLOT_WAITERS = 8;
+/**
+ * Runs that may wait for a slot at once: each holds its request (megabytes), its caller's
+ * connection, and one of the External Adapter's evaluation slots (10 by default) for as long as
+ * it waits. It was 8: one running claim and 8 waiters held 9 of those 10 for up to
+ * CODE_RUNNER_SLOT_WAIT_SECONDS, and every text request of that time found the adapter full
+ * (second review 2026-12-09, item 6). With 3, a burst of claims holds at most 4.
+ */
+const MAX_SLOT_WAITERS = 3;
 
 /** True while an install or upgrade holds the lock (the installer creates the file, A8). */
 function maintenanceLocked(file, exists = fs.existsSync) {

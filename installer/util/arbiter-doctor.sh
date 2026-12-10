@@ -387,6 +387,42 @@ check_chainlink_template() {
     esac
 }
 
+# The Chainlink credential files: secrets.toml (keystore and database passwords) and .api (the
+# node's login) in ~/.chainlink-<net>. Private means 0600 plus an ACL entry for the container's
+# uid (installer/lib/private-files.sh). Three things can be wrong, and an operator sees none of
+# them until it costs something: the 0644 fallback (no setfacl, no ACLs on the file system, a
+# rootless or user-namespaced Docker), which every local user can read; an entry whose effective
+# right a later `chmod 600` zeroed through the mask, so the container cannot start again; and a
+# file closed to others with no entry at all.
+check_credential_files() {
+    local lib="$INSTALL_DIR/installer/lib/private-files.sh"
+    local dir="${VERDIKTA_CHAINLINK_DIR:-$HOME/.chainlink-${NETWORK_TYPE:-}}" name state fix
+    if [ ! -f "$lib" ]; then
+        emit INFO sec.credential_files "installer/lib/private-files.sh not installed" \
+             "Upgrade the arbiter to get it (installer/bin/upgrade-arbiter.sh)."
+        return
+    fi
+    if [ ! -d "$dir" ]; then
+        emit INFO sec.credential_files "no Chainlink directory at $dir" ""
+        return
+    fi
+    fix="bash $lib apply $dir"
+    for name in secrets.toml .api; do
+        state=$(bash -c '. "$1"; container_private_file_state "$2"' _ "$lib" "$dir/$name" 2>/dev/null)
+        case "$state" in
+            private) emit PASS sec.credential_files "$name: private (you and the Chainlink container)" "" ;;
+            missing) emit INFO sec.credential_files "$name: not found in $dir" "" ;;
+            world)   emit WARN sec.credential_files "$name is readable by every user of this host" \
+                          "It holds $( [ "$name" = .api ] && echo "the Chainlink node's login" || echo "the keystore and database passwords" ). It could not be made private (no setfacl, a file system without ACLs, or a rootless / user-namespaced Docker), or this node has not been upgraded since. Try: $fix ; otherwise keep other users off this host." ;;
+            masked)  emit FAIL sec.credential_files "$name: the Chainlink container's ACL entry no longer grants read (a chmod cleared the mask)" \
+                          "The container (uid ${CHAINLINK_CONTAINER_UID:-14933}) cannot read it and Chainlink will not start the next time. Fix: $fix" ;;
+            closed)  emit WARN sec.credential_files "$name: closed to other users, and no ACL entry for the Chainlink container" \
+                          "Unless this Docker maps container users to other host users, the container (uid ${CHAINLINK_CONTAINER_UID:-14933}) cannot read it and Chainlink will not start the next time. Fix: $fix" ;;
+            *)       emit INFO sec.credential_files "$name: could not be checked" "Details: bash $lib check $dir" ;;
+        esac
+    done
+}
+
 # Health calls (v2 keeper; verdikta-dispatcher TODO item 16): every registered job needs its hash-chain
 # file (the adapter answers from it) and its Chainlink health job (which asks the adapter and sends the
 # answer). Without either, the job cannot answer the keeper's health calls and is frozen: not selectable.
@@ -563,6 +599,7 @@ check_config() {
 
     check_chainlink_finality
     check_chainlink_template
+    check_credential_files
 
     # Job spec consistency: fromAddress in job toml must match NODE_ADDRESS
     local job_toml="$INSTALL_DIR/chainlink-node/jobs/verdikta_job_spec_arbiter_1.toml"

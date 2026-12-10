@@ -207,6 +207,10 @@ kill "$OTHER" 2>/dev/null; wait "$OTHER" 2>/dev/null; rm -f "$LOCKF"
 UPG="$ROOT/bin/upgrade-arbiter.sh"
 lockblk=$(awk '/^# Hold the code runner.s maintenance lock/{p=1} /^# If arbiter is running, stop it/{p=0} p{print}' "$UPG")
 [ -n "$lockblk" ] && ok || bad "could not extract the lock block from $UPG"
+# The lock is let go by the script's one EXIT trap (upgrade_exit_trap, armed at its top): run under it.
+exitfn=$(awk '/^upgrade_exit_trap\(\) \{/{p=1} p{print} p&&/^}/{exit}' "$UPG")
+[ -n "$exitfn" ] && grep -qE '^trap upgrade_exit_trap EXIT$' "$UPG" && ok || bad "could not extract upgrade_exit_trap and its trap line from $UPG"
+lockblk="$exitfn"$'\n'"trap upgrade_exit_trap EXIT"$'\n'"$lockblk"
 locked '["the maintenance lock is held"]'
 out=$(PATH="$T/bin:$PATH" TARGET_DIR="$I" UTIL_DIR="$ROOT/util" INSTALL_DIR="$I" CODE_RUNNER_ADAPTER_URL="http://127.0.0.1:$AP" STUB_MOUNT="$M" bash -c '
     set -e

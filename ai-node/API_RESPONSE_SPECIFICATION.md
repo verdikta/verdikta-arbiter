@@ -309,10 +309,28 @@ file; when some were, it is one per juror that was not, with that juror as
 `model`. `attachments_not_sent` (`warning`, with `model`) is a juror whose model
 is sent no attachments, or images only.
 
-Web tools (`AI_WEB_ACCESS=auto`) are turned on by a link in the prompt or in a
-text attachment. A link inside a PDF counts for a juror that is sent the file
+Web tools (`AI_WEB_ACCESS=auto`) are turned on by a link in the requester's
+text: the prompt outside its quoted blocks, or a text attachment the adapter
+marked as the requester's. A link inside a PDF counts for a juror that is sent the file
 too: the arbiter looks for it in the text it extracted, which is not sent to
-that juror. A link that appears only in a picture is found by neither.
+that juror. A link that appears only in a picture is found by neither, and a
+link that appears only in submitted material does not turn the tools on.
+
+The tools are restricted to the sites of the requester's links
+(`src/lib/llm/web-access.ts`): the hosts of those URLs, without a leading
+`www.`, at most 64, are sent as the tools' allow-list (Anthropic
+`allowed_domains` on `web_fetch` and `web_search`; OpenAI
+`filters.allowed_domains` on `web_search`), and a listed host covers its
+subdomains. A juror can therefore not open a submission's own URL unless it is
+on a site the requester linked to; searches return results from those sites
+only. A requester link to an IP address or a single-label or local host name
+cannot be listed: when no link can be, the tools stay off. An answer whose
+response shows a page opened outside the list is discarded and the juror
+answers without web access (`web_tools: off` with an `error` naming the host).
+`AI_WEB_ACCESS=always` keeps the tools on for every request: with the same
+restriction when the requester's text has a link, and with no restriction at
+all when it has none (search and fetch reach any address, a submission's
+included; the log line says `NO SITE RESTRICTION`). `off` is off.
 
 Each juror also gets one log line:
 `📎 PDF_INPUT: openai-gpt-5.6-terra submission/recording.pdf native (19 pages) | openai reads PDFs natively | [{…}]`,
@@ -376,7 +394,8 @@ The EA copies `model_results` into the justification on IPFS, so it is public.
 - `web_tools`: `on` when the answer came from a request with the provider's web
   tools; `off` when the tools were not used (no link in the request,
   `AI_WEB_ACCESS=off`, a provider or model without web tools). When the
-  web-tools request failed and the juror answered without web access, it is
+  web-tools request failed, or its answer opened a page outside the
+  requester's sites, and the juror answered without web access, it is
   `off` with an `error`.
 - `pages_opened` / `pages`: Anthropic counts pages whose content came back.
   OpenAI marks every page it opens `completed`, also when the model then says

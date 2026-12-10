@@ -24,6 +24,12 @@ if [ ! -f "$INSTALLER_DIR/lib/env-file.sh" ]; then
     exit 1
 fi
 source "$INSTALLER_DIR/lib/env-file.sh"
+# container_private_file / report_container_private_files: the Chainlink credential files
+if [ ! -f "$INSTALLER_DIR/lib/private-files.sh" ]; then
+    echo "Error: private-files library not found at $INSTALLER_DIR/lib/private-files.sh"
+    exit 1
+fi
+source "$INSTALLER_DIR/lib/private-files.sh"
 
 # Command line arguments
 ANSWERS_FILE=""
@@ -128,9 +134,14 @@ print_restore_steps() {
     echo -e "${YELLOW}  $target/start-arbiter.sh    # then remove $target.failed when the node is healthy${NC}"
 }
 
-# Trap handler for errors
+# Trap handler for errors. Reached three ways, and it reports once (UPGRADE_FAILURE_REPORTED):
+#   - the ERR trap: a failing command at the top level of the script;
+#   - upgrade_exit_trap: the script is ending with a failure nothing reported (below);
+#   - called directly by a step that decided the upgrade has failed.
+# NODE_MUST_STAY_DOWN, when a step set it, is the reason the node is not started whatever else holds.
 cleanup_on_error() {
-    if [ $UPGRADE_IN_PROGRESS -eq 1 ]; then
+    if [ $UPGRADE_IN_PROGRESS -eq 1 ] && [ "${UPGRADE_FAILURE_REPORTED:-0}" != "1" ]; then
+        UPGRADE_FAILURE_REPORTED=1
         echo -e "\n${RED}ERROR: Upgrade failed!${NC}"
         
         if [ -n "$BACKUP_DIR" ] && [ -d "$BACKUP_DIR" ]; then
@@ -142,7 +153,10 @@ cleanup_on_error() {
             echo -e "${YELLOW}You may need to run a fresh installation or manually fix any issues.${NC}"
         fi
         
-        if [ $ARBITER_WAS_RUNNING -eq 1 ] && [ "$CODE_COPY_STARTED" = "1" ] && [ "$DEPENDENCIES_INSTALLED" != "1" ]; then
+        if [ -n "${NODE_MUST_STAY_DOWN:-}" ]; then
+            echo -e "${RED}The arbiter is NOT started: ${NODE_MUST_STAY_DOWN}${NC}"
+            echo -e "${YELLOW}Do not start it by hand until that is fixed, or restore the backup as shown above.${NC}"
+        elif [ $ARBITER_WAS_RUNNING -eq 1 ] && [ "$CODE_COPY_STARTED" = "1" ] && [ "$DEPENDENCIES_INSTALLED" != "1" ]; then
             # M24: the source is (partly) the new release and node_modules is the old one's. A node
             # started now would judge with a mix nobody released or tested, and its answers go on
             # chain under this operator's stake. Down is the safe state: it is visible, and a
@@ -170,8 +184,36 @@ cleanup_on_error() {
     exit 1
 }
 
+# The script's one EXIT trap (second review 2026-12-09, item 4b). The script runs under `set -e`
+# without errtrace, so the ERR trap does not fire for a command that fails inside a function:
+# errexit ends the script there, and until this trap existed it ended with the node stopped, no
+# "Upgrade failed!" and no restart. errtrace (`set -E`) is not the fix here: it would also run
+# cleanup_on_error inside every command substitution and subshell that reads an exit code, and
+# the script has dozens. So the decision is made where every way out passes: at exit, when the
+# status is a failure, the upgrade was in progress and nothing has reported it yet. An interrupt
+# (Ctrl-C, a closed terminal, a kill) is turned into an exit below and takes the same path.
+# Then the code runner's maintenance lock is let go, as its own EXIT trap did before.
+upgrade_exit_trap() {
+    local rc=$?
+    trap - ERR EXIT INT TERM HUP
+    if [ "$rc" -ne 0 ] && [ "${UPGRADE_IN_PROGRESS:-0}" = "1" ] && [ "${UPGRADE_FAILURE_REPORTED:-0}" != "1" ]; then
+        echo -e "\n${RED}The upgrade stopped before it finished (exit $rc): a step failed or the run was interrupted.${NC}"
+        # In a subshell: cleanup_on_error ends with `exit 1`, and the lock below must still be let go.
+        ( cleanup_on_error ) || true
+    fi
+    if [ "${CODE_RUNNER_LOCK_HELD:-0}" = "1" ]; then
+        release_code_runner_lock
+    fi
+    exit "$rc"
+}
+
 # Set up trap for errors
 trap cleanup_on_error ERR
+trap upgrade_exit_trap EXIT
+# bash runs the EXIT trap after a fatal signal with the status of the last command, often 0.
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 # Banner
 echo -e "${BLUE}"
@@ -381,46 +423,106 @@ prune_old_backups() {
 }
 
 # Function to upgrade a component using full replacement
+#
+# Nothing of the old component is removed until the new one is whole (second review 2026-12-09,
+# item 4c). The preserved files (.env, node_modules, logs) were copied to /tmp and the new source
+# copied over the emptied directory, both behind `|| true`: on a full disk the copies failed in
+# silence, the removal ran all the same, and the component came back without its .env or without
+# half its source. Now:
+#   1. the new source is copied into a staging directory INSIDE the component (the same file
+#      system, so the space it needs is the space the result needs). A failed copy ends the
+#      upgrade here, with the old component untouched;
+#   2. the preserved files are moved into the staging directory and back: a rename, which needs
+#      no space and loses nothing;
+#   3. only then are the old files removed and the staged ones moved into place.
+# A preserved file or directory replaces the source's one of the same name whole (it used to be
+# copied over it, which merged two node_modules trees).
 upgrade_component() {
     local src="$1"
     local dst="$2"
     local component="$3"
     local preserve_patterns="$4"
-    
+    local stage="" stage_name="" pattern="" item="" name="" preserved_files=""
+
     echo -e "${BLUE}Upgrading $component...${NC}"
-    
+
+    if [ -z "$src" ] || [ -z "$dst" ]; then
+        echo -e "${RED}Error: upgrade_component needs a source and a destination ($component).${NC}"
+        return 1
+    fi
     # Create component directory if it doesn't exist
-    mkdir -p "$dst"
-    
-    # Save files that should be preserved
-    local temp_dir=$(mktemp -d)
-    local preserved_files=""
-    
+    if ! mkdir -p "$dst"; then
+        echo -e "${RED}Error: could not create $dst. $component is unchanged.${NC}"
+        return 1
+    fi
+    if ! stage="$(mktemp -d "$dst/.upgrade-stage.XXXXXX")" || [ -z "$stage" ]; then
+        echo -e "${RED}Error: could not create a staging directory in $dst (disk full, or not writable). $component is unchanged.${NC}"
+        return 1
+    fi
+    stage_name="$(basename "$stage")"
+
+    # 1. The new source, complete, before anything is touched (hidden files included).
+    if ! mkdir "$stage/new" "$stage/keep" || ! cp -r "$src"/. "$stage/new"/; then
+        rm -rf "${stage:?}"
+        echo -e "${RED}Error: copying the new $component from $src failed (see the message above; a full disk is the usual cause).${NC}"
+        echo -e "${RED}Nothing was removed: $dst is as it was.${NC}"
+        return 1
+    fi
+    # An interrupted run's staging directory in the source is not carried along.
+    find "${stage:?}/new" -mindepth 1 -maxdepth 1 -name '.upgrade-stage.*' -exec rm -rf {} +
+
+    # 2. Set the files to preserve aside: renames inside the component's own file system.
     for pattern in $preserve_patterns; do
         if ls "$dst"/$pattern 1> /dev/null 2>&1; then
             echo -e "${BLUE}Preserving existing $pattern files...${NC}"
-            cp -r "$dst"/$pattern "$temp_dir"/ 2>/dev/null || true
+            if ! mv "$dst"/$pattern "$stage/keep"/; then
+                # Put back what was moved; the staged source is dropped and the component is as it was.
+                for item in "$stage/keep"/* "$stage/keep"/.[!.]* "$stage/keep"/..?*; do
+                    if [ -e "$item" ] || [ -L "$item" ]; then mv "$item" "$dst"/ || true; fi
+                done
+                if [ -z "$(ls -A "$stage/keep" 2>/dev/null)" ]; then rm -rf "${stage:?}"; fi
+                echo -e "${RED}Error: could not set aside the existing $pattern of $component. Nothing was removed.${NC}"
+                if [ -d "$stage" ]; then echo -e "${RED}Some preserved files are still in $stage/keep: move them back to $dst by hand.${NC}"; fi
+                return 1
+            fi
             preserved_files="$preserved_files $pattern"
         fi
     done
-    
-    # Remove the old directory contents (including hidden files)
-    rm -rf "$dst"/* "$dst"/.[^.]* "$dst"/..?* 2>/dev/null || true
-    
-    # Copy all files from source (including hidden files)
-    # Enable dotglob to include hidden files in glob patterns
-    shopt -s dotglob
-    cp -r "$src"/* "$dst"/ 2>/dev/null || true
-    shopt -u dotglob
-    
-    # Restore preserved files, but only if they actually existed in target
-    for pattern in $preserved_files; do
-        if ls "$temp_dir"/$pattern 1> /dev/null 2>&1; then
-            echo -e "${BLUE}Restoring preserved $pattern files...${NC}"
-            cp -r "$temp_dir"/$pattern "$dst"/ 2>/dev/null || true
+
+    # 3. Remove the old files (hidden ones included), keeping the staging directory, and move
+    #    the new ones in. From here a failure is not a full disk (these are renames), and the
+    #    staging directory is kept so that nothing preserved is lost with it.
+    if ! find "${dst:?}" -mindepth 1 -maxdepth 1 ! -name "${stage_name:?}" -exec rm -rf {} +; then
+        echo -e "${RED}Error: could not remove the old files of $component in $dst.${NC}"
+        echo -e "${RED}Its new source is in $stage/new and its preserved files in $stage/keep: move both into $dst by hand.${NC}"
+        return 1
+    fi
+    for item in "$stage/new"/* "$stage/new"/.[!.]* "$stage/new"/..?*; do
+        if [ -e "$item" ] || [ -L "$item" ]; then
+            if ! mv "$item" "$dst"/; then
+                echo -e "${RED}Error: could not move the new $component into $dst.${NC}"
+                echo -e "${RED}The rest of its source is in $stage/new and its preserved files in $stage/keep: move both into $dst by hand.${NC}"
+                return 1
+            fi
         fi
     done
-    
+
+    # Restore preserved files: each replaces what the source brought under the same name.
+    for pattern in $preserved_files; do
+        echo -e "${BLUE}Restoring preserved $pattern files...${NC}"
+    done
+    for item in "$stage/keep"/* "$stage/keep"/.[!.]* "$stage/keep"/..?*; do
+        if [ -e "$item" ] || [ -L "$item" ]; then
+            name="$(basename "$item")"
+            if ! rm -rf "${dst:?}/${name:?}" || ! mv "$item" "$dst"/; then
+                echo -e "${RED}Error: could not put the preserved $name of $component back into $dst.${NC}"
+                echo -e "${RED}It is in $stage/keep, with any other preserved file not yet restored: move them into $dst by hand.${NC}"
+                return 1
+            fi
+        fi
+    done
+    rm -rf "${stage:?}"
+
     # For files that didn't exist in target but might exist in source, 
     # check if they were copied and report
     for pattern in $preserve_patterns; do
@@ -434,9 +536,6 @@ upgrade_component() {
             echo -e "${GREEN}Using $pattern from source (no existing file to preserve)${NC}"
         fi
     done
-    
-    # Clean up temporary directory
-    rm -rf "$temp_dir"
     
     echo -e "${GREEN}Successfully upgraded $component.${NC}"
     return 0
@@ -1319,7 +1418,7 @@ release_code_runner_lock() {
         bash "$UTIL_DIR/code-review-sandbox.sh" unlock --pid $$ --install-dir "$TARGET_DIR" || true
     fi
 }
-trap release_code_runner_lock EXIT
+# Let go by upgrade_exit_trap (the script's one EXIT trap, armed at the top), after it has reported a failure.
 export CODE_REVIEW_LOCK_PARENT=$$
 if [ -f "$TARGET_DIR/code-runner/.env" ]; then
     CODE_RUNNER_LOCK_RC=0
@@ -1337,7 +1436,10 @@ fi
 # Chainlink run, and a failed reveal is a penalty and a block. external-adapter/scripts/
 # pending-reveals.js lists the commits that still wait (exit 0: none, 1: some, 2: store unreadable).
 # The wait is bounded, because the node goes on taking new requests while it waits and a commit
-# that was never promoted stays listed for its whole window:
+# that was never promoted stays listed for its whole window. The adapter has no switch that makes
+# it refuse new commits while it still serves reveals (looked for on 2026-12-09: no drain or
+# maintenance mode in external-adapter/src), so on a node with steady traffic the list never
+# empties, and the wait says so instead of looking stuck:
 #   VERDIKTA_UPGRADE_REVEAL_WAIT   seconds to wait for the list to empty (default 300; 0: do not wait)
 #   VA_UPGRADE_PROCEED_WITH_PENDING_REVEALS   when some are still pending after the wait: y goes on,
 #       n stops with nothing changed. Unattended default y (a node with steady traffic always has a
@@ -1369,9 +1471,14 @@ wait_for_pending_reveals() {
         if [ "$waited" -ge "$limit" ]; then
             echo "$out"
             echo -e "${YELLOW}Commits of this node still wait for their reveal after ${waited}s.${NC}"
+            echo -e "${YELLOW}That is expected on a busy node: it kept taking new requests during the wait (the adapter cannot${NC}"
+            echo -e "${YELLOW}yet refuse new commits while it serves reveals), and every commit stays listed until its round is${NC}"
+            echo -e "${YELLOW}promoted or its window ends. A longer wait (VERDIKTA_UPGRADE_REVEAL_WAIT) does not help on such a${NC}"
+            echo -e "${YELLOW}node; a quiet hour does.${NC}"
             break
         fi
-        [ "$waited" -eq 0 ] && echo "$out" && echo -e "${BLUE}Waiting up to ${limit}s for them to be revealed before the node is stopped...${NC}"
+        [ "$waited" -eq 0 ] && echo "$out" && echo -e "${BLUE}Waiting up to ${limit}s for them to be revealed before the node is stopped...${NC}" \
+            && echo -e "${BLUE}(The node keeps taking new requests meanwhile, so on a busy node the list may not empty in that time.)${NC}"
         sleep "$step"
         waited=$((waited + step))
     done
@@ -2189,11 +2296,29 @@ else
 fi
 
 # The same-version check: the AI Node, the External Adapter and the Code Runner read one
-# @verdikta/common release. Code mode refuses otherwise; text mode is unaffected, so this warns.
+# @verdikta/common release, pinned and installed. A mismatch is a failed upgrade and the node is
+# not started (second review 2026-12-09, item 4a). It used to warn and go on, because code mode
+# refuses by itself; but the check now also catches a node_modules that holds another release
+# than the pin, and @verdikta/common is what parses every request and quotes every submission:
+# two components on two releases judge with a mix nobody released or tested, in text mode too.
+#   VERDIKTA_UPGRADE_ALLOW_COMMON_MISMATCH=1   an operator's override for an emergency: warn, go on.
 COMMON_AGREE_RC=0
 node "$UTIL_DIR/common-pin.js" --agree "$TARGET_DIR" || COMMON_AGREE_RC=$?
 if [ "$COMMON_AGREE_RC" != "0" ]; then
-    echo -e "${YELLOW}Warning: the components do not pin one @verdikta/common release (above). Code review stays refused until they do.${NC}"
+    if [ "${VERDIKTA_UPGRADE_ALLOW_COMMON_MISMATCH:-}" = "1" ]; then
+        echo -e "${RED}WARNING: the AI Node, the External Adapter and the Code Runner do not run one @verdikta/common release (above).${NC}"
+        echo -e "${RED}VERDIKTA_UPGRADE_ALLOW_COMMON_MISMATCH=1 is set: the upgrade goes on and the node will be started like this.${NC}"
+        echo -e "${YELLOW}Code review stays refused until they agree. Check with: node $TARGET_DIR/installer/util/common-pin.js --agree $TARGET_DIR${NC}"
+    else
+        echo -e "${RED}The AI Node, the External Adapter and the Code Runner do not run one @verdikta/common release (above):${NC}"
+        echo -e "${RED}a package.json pins another release than the others, or node_modules holds another release than the pin.${NC}"
+        echo -e "${YELLOW}To fix it in place: run npm install in $TARGET_DIR/ai-node and $TARGET_DIR/external-adapter${NC}"
+        echo -e "${YELLOW}(the Code Runner: npm ci --omit=dev in $TARGET_DIR/code-runner), check with:${NC}"
+        echo -e "${YELLOW}  node $UTIL_DIR/common-pin.js --agree $TARGET_DIR${NC}"
+        echo -e "${YELLOW}and run the upgrade again. In an emergency, VERDIKTA_UPGRADE_ALLOW_COMMON_MISMATCH=1 lets the upgrade go on.${NC}"
+        NODE_MUST_STAY_DOWN="its components run different @verdikta/common releases, and a node like that must not answer requests."
+        cleanup_on_error
+    fi
 fi
 
 # Synchronize ClassID model pools with models.ts
@@ -2755,6 +2880,27 @@ fi
 # codes are read with `|| rc=$?`, never behind `set +e` (#97).
 JOB_TIMEOUTS_FAILED=""
 JOB_TIMEOUTS_ANSWER=""
+
+# The Chainlink credential files of a node installed before 2026-12-09 are 0644: secrets.toml (the
+# keystore and database passwords) and .api (the node's login), readable by every local user.
+# container_private_file made them private on fresh installs only (setup-chainlink.sh); an upgraded
+# node kept them as they were (second review 2026-12-09, item 3). Same call here, on the directory
+# the lines below use: 0600 with one ACL entry for the container's uid, or 0644 as before where
+# that cannot be done, and then the summary at the end says so in plain words. A running Chainlink
+# is not restarted for this: it reads the files again at its next start, through the entry.
+# `|| rc=$?`: the ERR trap is armed, and a fallback is not a failed upgrade.
+CREDENTIAL_FILES_NOTE=""
+if [ -n "${NETWORK_TYPE:-}" ] && [ -d "$HOME/.chainlink-${NETWORK_TYPE}" ]; then
+    CREDENTIAL_FILES_RC=0
+    CREDENTIAL_FILES_NOTE="$(PRIVATE_FILES_TOOL="$TARGET_DIR/installer/lib/private-files.sh" apply_container_private_files "$HOME/.chainlink-${NETWORK_TYPE}")" || CREDENTIAL_FILES_RC=$?
+    if [ "$CREDENTIAL_FILES_RC" = "0" ]; then
+        CREDENTIAL_FILES_NOTE=""
+        echo -e "${GREEN}Chainlink credential files (secrets.toml, .api): private to you and the Chainlink container.${NC}"
+    else
+        echo -e "${YELLOW}${CREDENTIAL_FILES_NOTE}${NC}"
+    fi
+fi
+
 # This node's API credentials, not whichever network's the tool would find first.
 export VERDIKTA_CHAINLINK_API_FILE="${VERDIKTA_CHAINLINK_API_FILE:-$HOME/.chainlink-${NETWORK_TYPE}/.api}"
 if [ -f "$UTIL_DIR/apply-job-timeouts.sh" ]; then
@@ -3575,6 +3721,14 @@ echo
 echo "For troubleshooting, consult the documentation in the installer/docs directory."
 echo
 echo "Thank you for using Verdikta Arbiter Node!"
+
+# Credential files that could not be made private (lib/private-files.sh): the upgrade is done,
+# and the operator must not learn it from one line that scrolled past.
+if [ -n "${CREDENTIAL_FILES_NOTE:-}" ]; then
+    echo
+    echo -e "${YELLOW}${CREDENTIAL_FILES_NOTE}${NC}"
+    echo -e "${YELLOW}The doctor repeats this (sec.credential_files): $TARGET_DIR/arbiter-doctor.sh${NC}"
+fi
 
 # Job timeouts that were asked for and did not land, and a job regeneration that
 # stopped part way (and the sandbox, and provider keys .env.local did not take): the

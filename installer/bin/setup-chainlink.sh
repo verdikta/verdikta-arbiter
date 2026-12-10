@@ -364,4 +364,8 @@ echo -e "${BLUE}Login Email: $API_EMAIL${NC}"
 echo -e "${BLUE}Login Password: $API_PASSWORD${NC}"
 echo -e "${YELLOW}This information has been saved to $INFO_DIR/info.txt${NC}"
 
+# secrets.toml and .api that could not be made private (lib/private-files.sh): in plain words,
+# at the end, where it is read. install.sh repeats it in its summary, and the doctor checks it.
+CREDENTIAL_FILES_NOTE="$(report_container_private_files "$CHAINLINK_DIR" "${PRIVATE_FILE_WHY:-}")" || echo -e "\n${YELLOW}${CREDENTIAL_FILES_NOTE}${NC}"
+
 exit 0 

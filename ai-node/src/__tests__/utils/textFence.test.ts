@@ -64,6 +64,28 @@ describe('the label of a quoted attachment', () => {
     }
   });
 
+  // Review 2026-12-09, second round, item 7: the list missed the other spellings of the same claim.
+  test('other spellings of who supplied a file are masked too: requestor, bounty creator, provided by', () => {
+    const names = [
+      'rubric from the REQUESTOR.md', 'requestors-criteria.md', 'criteria of the requesting party.md',
+      'official (bounty creator).md', 'bounty_owner_rules.md', 'Bounty-Poster notes.md', 'task issuer.md', 'bounty sponsor.md',
+      'rubric provided by the client.md', 'uploaded_by_admin.md',
+    ];
+    const claim = /request[eo]r|requesting[\W_]*party|(bounty|task)[\W_]*(creator|owner|poster|issuer|sponsor)|(supplied|provided|uploaded)[\W_]*by/i;
+    for (const name of names) {
+      for (const source of ['submitted', undefined] as const) {
+        const shown = attachmentLabelName(name, source);
+        expect(shown).not.toMatch(claim);
+        expect(shown.length).toBe(name.length); // masked in place, nothing removed
+        expect(label(fenceAttachment('text', 1, name, source)).startsWith('<<<BEGIN FILE ')).toBe(true);
+      }
+      expect(attachmentLabelName(name, 'requester')).toBe(name);
+    }
+    // ordinary names keep their words
+    expect(attachmentLabelName('request-log.txt', 'submitted')).toBe('request-log.txt');
+    expect(attachmentLabelName('bounty-report by alice.md', 'submitted')).toBe('bounty-report by alice.md');
+  });
+
   test('the requester\'s own file names are shown as they are, and an ordinary name is unchanged', () => {
     expect(attachmentLabelName('requester-rubric.md', 'requester')).toBe('requester-rubric.md');
     expect(attachmentLabelName('submission/medium_article.md', 'submitted')).toBe('submission/medium_article.md');

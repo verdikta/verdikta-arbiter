@@ -8,6 +8,7 @@ import { crc32 } from 'zlib';
 import sharp from 'sharp';
 import {
   IMAGE_LIMITS,
+  ImageNormalizationTimeoutError,
   UnprocessableImageError,
   appendAttachmentNotes,
   normalizeImageAttachments,
@@ -555,6 +556,143 @@ describe('normalizeImageAttachments', () => {
       await expect(normalize(input, { names, models: CLAUDE_JURY, dropUnprocessable: false })).rejects.toThrow(
         new UnprocessableImageError(2, '"b.jpg"', 'over the 20.00 MB request size limit'),
       );
+    });
+  });
+
+  // Review 2026-12-09, second round, item 2: the pixel limit was sharp's default (268 megapixels),
+  // every encode attempt decoded the source again, and nothing bounded the work of one request.
+  describe('the work one request can cause is bounded by constants', () => {
+    type Work = { kind: 'decode' | 'encode'; pixels: number; index: number };
+    const recorder = () => {
+      const work: Work[] = [];
+      return { work, onWork: (kind: Work['kind'], pixels: number, index: number) => { work.push({ kind, pixels, index }); } };
+    };
+
+    test('the decoding limit is 50 megapixels, a constant, and an image over it is refused on its header', async () => {
+      expect(IMAGE_LIMITS.LIMIT_INPUT_PIXELS).toBe(50_000_000);
+      // Every image that is sent as received is under it: 30,000 patches of 32 x 32 px.
+      expect(IMAGE_LIMITS.MAX_PATCHES * IMAGE_LIMITS.PATCH_PX ** 2).toBeLessThan(IMAGE_LIMITS.LIMIT_INPUT_PIXELS);
+
+      const over = dataUri(await pngHeaderClaiming(7072, 7072), 'image/png'); // 50,013,184 px: sharp's default took it
+      const good = dataUri(await solid(800, 600).png().toBuffer(), 'image/png');
+      const { work, onWork } = recorder();
+
+      const first = await normalize([over, good], { names: ['huge.png', 'ok.png'], onWork });
+      const second = await normalize([over, good], { names: ['huge.png', 'ok.png'] });
+
+      expect(first.attachments).toEqual([good]);
+      expect(first.promptNotes).toEqual([
+        'Attachment "huge.png" could not be processed and was omitted: image is larger than the 50,000,000-pixel decoding limit.',
+      ]);
+      expect(work).toEqual([]); // no pixel was decoded
+      expect(second.promptNotes).toEqual(first.promptNotes);
+      await expect(normalize([over], { dropUnprocessable: false })).rejects.toBeInstanceOf(UnprocessableImageError);
+    });
+
+    test('an image just under the limit by its header is still read (the limit is on pixels, not on a side)', async () => {
+      const under = dataUri(await pngHeaderClaiming(7071, 7071), 'image/png'); // 49,999,041 px, and no pixel data
+      const { promptNotes } = await normalize([under], { names: ['big.png'] });
+      expect(promptNotes).toHaveLength(1);
+      expect(promptNotes[0]).not.toContain('decoding limit'); // refused for its missing data, not for its size
+    });
+
+    test('a resized image is decoded once: every encode attempt starts from the decoded pixels', async () => {
+      // Noise that is over the per-image size as PNG and as JPEG at full size, so several attempts are needed.
+      const source = await noise(2400, 2400).png({ compressionLevel: 1 }).toBuffer();
+      const { work, onWork } = recorder();
+
+      const { attachments, changes } = await normalize([dataUri(source, 'image/png')], { names: ['noise.png'], onWork });
+
+      expect(changes[0].action).toBe('resized');
+      await expectWithinLimits(attachments[0]);
+      expect(work.filter(w => w.kind === 'decode')).toEqual([{ kind: 'decode', pixels: 2400 * 2400, index: 0 }]);
+      const encodes = work.filter(w => w.kind === 'encode');
+      expect(encodes.length).toBeGreaterThan(2); // PNG, JPEG, then smaller
+      expect(encodes.length).toBeLessThanOrEqual(12); // 6 sizes x 2 formats
+      expect(encodes[0].pixels).toBe(2400 * 2400);
+      expect(encodes[encodes.length - 1].pixels).toBeLessThan(2400 * 2400);
+    });
+
+    test('a split image is decoded once for all its tiles, and the result is the same on every run', async () => {
+      const tall = dataUri(await rowCodedPng(1600, 9000), 'image/png');
+      const { work, onWork } = recorder();
+
+      const first = await normalize([tall], { names: ['page.png'], onWork });
+      const second = await normalize([tall], { names: ['page.png'] });
+
+      expect(first.changes[0].action).toBe('split');
+      expect(work.filter(w => w.kind === 'decode')).toEqual([{ kind: 'decode', pixels: 1600 * 9000, index: 0 }]);
+      expect(work.filter(w => w.kind === 'encode')).toHaveLength(first.attachments.filter(isImage).length);
+      expect(second.attachments).toEqual(first.attachments);
+    });
+
+    test('the request-size steps decode an image once per step, never once per attempt', async () => {
+      // Three noise images that fit each limit but are 22 MB together: each takes request-size steps.
+      const one = dataUri(await noise(1700, 1500).png({ compressionLevel: 1 }).toBuffer(), 'image/png');
+      const { work, onWork } = recorder();
+
+      const { attachments } = await normalize([one, one, one], { models: MIXED_JURY, onWork });
+
+      expect(attachments.reduce((sum, a) => sum + a.length, 0)).toBeLessThanOrEqual(IMAGE_LIMITS.ANTHROPIC_MAX_REQUEST_BYTES);
+      const decodes = work.filter(w => w.kind === 'decode');
+      expect(decodes.length).toBeGreaterThan(0);
+      expect(decodes.length).toBeLessThanOrEqual(3 * 5); // REQUEST_BUDGET_STEPS per image, each cached
+      // each decode is followed by at least one encode of its own image before the next decode
+      work.forEach((w, i) => {
+        if (w.kind === 'decode') expect(work[i + 1]).toMatchObject({ kind: 'encode', index: w.index });
+      });
+    });
+
+    test('the pixel budget of a request: the image that would exceed it is omitted with a note, the same on every run', async () => {
+      const banner = dataUri(await solid(9000, 500).png().toBuffer(), 'image/png'); // 4.5 megapixels, split left to right
+      const small = dataUri(await solid(640, 480).png().toBuffer(), 'image/png'); // sent as received: costs nothing
+      const input = [banner, banner, small, banner];
+      const options = { names: ['a.png', 'b.png', 'c.png', 'd.png'], workBudgetPixels: 12_000_000 };
+
+      const first = await normalize(input, options);
+      const second = await normalize(input, options);
+
+      expect(first.changes.map(change => [change.name, change.action])).toEqual([
+        ['"a.png"', 'split'], ['"b.png"', 'omitted'], ['"d.png"', 'omitted'],
+      ]);
+      expect(first.promptNotes[1]).toBe(
+        'Attachment "b.png" was omitted: the images of this request need more processing than an arbiter does for one request, and this one came after the budget was used.',
+      );
+      expect(first.attachments).toContain(small);
+      expect(second.attachments).toEqual(first.attachments);
+      expect(second.promptNotes).toEqual(first.promptNotes);
+      // With omission off the request fails, naming the image, as for any image that cannot be used.
+      await expect(normalize(input, { ...options, dropUnprocessable: false })).rejects.toThrow(
+        /^Image attachment "b\.png" could not be processed: over the request's image-processing budget of 12 megapixels$/,
+      );
+      // The real budget is a constant far above ordinary requests.
+      expect(IMAGE_LIMITS.REQUEST_WORK_PIXELS).toBe(800_000_000);
+      const whole = await normalize(input, { names: options.names });
+      expect(whole.changes.map(change => change.action)).toEqual(['split', 'split', 'split']);
+    });
+
+    test('out of time: the request fails, whatever the omission flag says, and nothing is returned', async () => {
+      const banner = dataUri(await solid(9000, 500).png().toBuffer(), 'image/png');
+      // A clock that jumps a second every time it is read: the budget ends during the first image.
+      let clock = 0;
+      const now = () => (clock += 1000);
+      for (const dropUnprocessable of [true, false]) {
+        clock = 0;
+        const run = normalize([banner, banner], { timeBudgetMs: 3000, now, dropUnprocessable });
+        await expect(run).rejects.toBeInstanceOf(ImageNormalizationTimeoutError);
+        await expect(run).rejects.toThrow(/exceeded its 3000 ms time budget/);
+      }
+      // The same request with time to spare is normalized as usual.
+      const { changes } = await normalize([banner, banner]);
+      expect(changes.map(change => change.action)).toEqual(['split', 'split']);
+      expect(IMAGE_LIMITS.NORMALIZE_TIME_BUDGET_MS).toBe(60_000);
+    });
+
+    test('a request with no image that needs work never reads the clock past its start', async () => {
+      const small = dataUri(await solid(640, 480).png().toBuffer(), 'image/png');
+      const now = jest.fn(() => 0);
+      const { attachments } = await normalize([small, 'text'], { now });
+      expect(attachments).toEqual([small, 'text']);
     });
   });
 });

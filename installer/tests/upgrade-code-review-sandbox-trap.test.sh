@@ -28,6 +28,14 @@ has "the offer reads status --quiet" "$offer" 'code-review-sandbox.sh" status --
 has "the offer reads enable"         "$offer" 'code-review-sandbox.sh" enable || CODE_REVIEW_ENABLE_RC=\$?'
 has "the unattended default is no"   "$offer" 'VA_UPGRADE_CODE_REVIEW_SANDBOX "n"'
 code=$(printf '%s\n' "$offer$lock$deps" | grep -vE '^[[:space:]]*#')
+# The lock is let go by the script's one EXIT trap (upgrade_exit_trap), armed at the top of the script
+# with the signal traps that turn an interrupt into an exit. The lock block runs under them here too.
+exitfn=$(awk '/^upgrade_exit_trap\(\) \{/{p=1} p{print} p&&/^}/{exit}' "$S")
+traps=$(grep -E "^trap (upgrade_exit_trap EXIT|'exit [0-9]+' (INT|TERM|HUP))\$" "$S")
+[ -n "$exitfn" ] && ok || bad "could not extract upgrade_exit_trap"
+[ "$(printf '%s\n' "$traps" | wc -l | tr -d ' ')" = 4 ] && ok || bad "expected the EXIT trap and three signal traps, got: $traps"
+grep -qE '^trap release_code_runner_lock EXIT$' "$S" && bad "a second EXIT trap replaces upgrade_exit_trap" || ok
+lock_armed="$exitfn"$'\n'"$traps"$'\n'"$lock"
 hasnt "no set +e" "$code" "set +e"
 # The runner holds the rule on a release with no pass: no step of the upgrade does.
 hasnt "no hold step" "$code" " hold "
@@ -147,7 +155,7 @@ run_lock() { # run_lock INSTALLED(1|0) PRE_HELD(1|0) FAIL_AFTER(1|0)
         echo "HELD-DURING-UPGRADE=$([ -f "$LOCK" ] && echo yes || echo no)"
         if [ "$FAIL_AFTER" = 1 ]; then false; fi
         echo "REACHED-END"
-    ' _ "$trapfn" "$lock" 2>&1
+    ' _ "$trapfn" "$lock_armed" 2>&1
     echo "rc=$?"
     echo "LOCK-AFTER=$([ -f "$T/install/code-runner-state/maintenance" ] && echo present || echo gone)"
 }
@@ -178,7 +186,7 @@ out=$(LOCK="$T/install/code-runner-state/maintenance" TARGET_DIR="$T/install" UT
     GREEN= YELLOW= RED= BLUE= NC=
     eval "$1"
     echo "STOPPED-THE-ARBITER"
-' _ "$lock" 2>&1); rc=$?
+' _ "$lock_armed" 2>&1); rc=$?
 [ "$rc" = 1 ] && ok || bad "a live holder: upgrade exit $rc"
 has   "a live holder: says so" "$out" "$live"
 hasnt "a live holder: nothing stopped" "$out" "STOPPED-THE-ARBITER"
@@ -194,7 +202,7 @@ out=$(LOCK="$T/install/code-runner-state/maintenance" TARGET_DIR="$T/install" UT
     echo "HOLDER=$(cat "$LOCK")"
     echo "PARENT=$CODE_REVIEW_LOCK_PARENT PID=$$"
     echo "REACHED-END"
-' _ "$lock" 2>&1)
+' _ "$lock_armed" 2>&1)
 has "a dead holder: taken over" "$out" "HOLDER=code-review-sandbox [0-9]"
 has "a dead holder: finished" "$out" "REACHED-END"
 [ ! -f "$T/install/code-runner-state/maintenance" ] && ok || bad "a dead holder's lock stayed"
@@ -249,7 +257,7 @@ LOCK="$T/install/code-runner-state/maintenance" TARGET_DIR="$T/install" UTIL_DIR
     eval "$1"
     kill -TERM $$
     sleep 5
-' _ "$lock" >/dev/null 2>&1
+' _ "$lock_armed" >/dev/null 2>&1
 [ ! -f "$T/install/code-runner-state/maintenance" ] && ok || bad "SIGTERM left the lock"
 
 # --- the dependencies, under the trap: npm failing warns, it does not end the upgrade

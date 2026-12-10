@@ -294,7 +294,8 @@ describe('a PDF with pictures, jury gpt-5.6-terra + claude-sonnet-5', () => {
     // OpenAI: the Responses API with web_search, the PDF as input_file.
     const [openai] = jurorRequests('openai');
     expect(openai.path).toBe('/openai/v1/responses');
-    expect(openai.body.tools).toEqual([{ type: 'web_search' }]);
+    // restricted to the site the requester linked to (web-access.ts, webToolPlan)
+    expect(openai.body.tools).toEqual([{ type: 'web_search', filters: { allowed_domains: ['example.org'] } }]);
     const input = openai.body.input[0].content;
     expect(input.map((part: any) => part.type)).toEqual(['input_text', 'input_file', 'input_text']);
     expect(input[1]).toEqual({
@@ -308,6 +309,7 @@ describe('a PDF with pictures, jury gpt-5.6-terra + claude-sonnet-5', () => {
     const [anthropic] = jurorRequests('anthropic');
     expect(anthropic.headers['anthropic-beta']).toBe('web-fetch-2025-09-10');
     expect(anthropic.body.tools.map((tool: any) => tool.name)).toEqual(['web_fetch', 'web_search']);
+    expect(anthropic.body.tools.map((tool: any) => tool.allowed_domains)).toEqual([['example.org'], ['example.org']]);
     const blocks = anthropic.body.messages[0].content;
     expect(blocks.map((block: any) => block.type)).toEqual(['document', 'text', 'text']);
     expect(blocks[0].source).toEqual({ type: 'base64', media_type: 'application/pdf', data: base64(framesPdf) });
@@ -349,11 +351,13 @@ describe('a PDF with pictures, jury gpt-5.6-terra + claude-sonnet-5', () => {
 
     const [openai] = jurorRequests('openai');
     expect(openai.path).toBe('/openai/v1/responses');
-    expect(openai.body.tools).toEqual([{ type: 'web_search' }]);
+    // restricted to the site the requester linked to (web-access.ts, webToolPlan)
+    expect(openai.body.tools).toEqual([{ type: 'web_search', filters: { allowed_domains: ['example.org'] } }]);
     expect(openai.body.input[0].content.map((part: any) => part.type)).toEqual(['input_text', 'input_file']);
 
     const [anthropic] = jurorRequests('anthropic');
     expect(anthropic.body.tools.map((tool: any) => tool.name)).toEqual(['web_fetch', 'web_search']);
+    expect(anthropic.body.tools.map((tool: any) => tool.allowed_domains)).toEqual([['example.org'], ['example.org']]);
     expect(anthropic.body.messages[0].content.map((block: any) => block.type)).toEqual(['document', 'text']);
 
     // The file is what is sent. The extracted text is only looked at for the decision.

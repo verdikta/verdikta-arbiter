@@ -36,6 +36,20 @@
  * Every decision follows from the request alone (the images and the jury), never
  * from operator configuration, so every operator sends the models the same thing.
  *
+ * The work one request can cause is bounded by constants, so that bound is the same on
+ * every arbiter too (review 2026-12-09 second round, item 2):
+ * - an image over LIMIT_INPUT_PIXELS is refused on its header, like any image that
+ *   cannot be decoded;
+ * - an image is decoded from its source bytes once per rendering, and every encode
+ *   attempt (format, then smaller sizes) starts from those decoded pixels;
+ * - every decode and encode is counted in pixels against REQUEST_WORK_PIXELS. An image
+ *   that would take the request over it is omitted with a prompt note (or, in the
+ *   request-size steps, left at the size it has).
+ * Only behind those stands a clock, NORMALIZE_TIME_BUDGET_MS, for a host too slow or too
+ * loaded to do the bounded work in time. A clock is not the same on every arbiter, so it
+ * never changes what the models are sent: it fails the request
+ * (ImageNormalizationTimeoutError; the route answers as for a timeout, no scores).
+ *
  * Limits are measured after EXIF orientation. Image data is never logged.
  */
 
@@ -120,8 +134,25 @@ export const IMAGE_LIMITS = {
   EXTREME_ASPECT_RATIO: 2.5,
   /** Lossy output (JPEG sources, and anything forced lossy by the size limit). */
   JPEG_QUALITY: 85,
-  /** sharp's default. Larger inputs fail on the header, before any pixel is decoded. */
-  LIMIT_INPUT_PIXELS: 268_402_689,
+  /**
+   * Larger inputs fail on the header, before any pixel is decoded. 50 megapixels: the
+   * largest image that is sent as received has 30,000 patches (30.72 megapixels), so
+   * this only refuses images that would have been decoded to be shrunk or split. It was
+   * sharp's default (268,402,689), and a submission can carry several attachments: a
+   * 25-megapixel PNG is about a second of one core to decode, every time it is decoded.
+   * A constant, not a setting: an arbiter that refused other images than its peers
+   * would send its jury other evidence.
+   */
+  LIMIT_INPUT_PIXELS: 50_000_000,
+  /**
+   * Pixels one request may have decoded and encoded, in total: each decode of a source
+   * image counts its pixels, each encode attempt the pixels it writes. 800 megapixels
+   * is sixteen decodes of the largest image accepted; a page screenshot at the limit
+   * that is split into tiles costs about 80.
+   */
+  REQUEST_WORK_PIXELS: 800_000_000,
+  /** The last-resort clock (see the top of this file). Leaves the jury most of the route's 240 s. */
+  NORMALIZE_TIME_BUDGET_MS: 60_000,
 } as const;
 
 /** Formats Anthropic, OpenAI, xAI and OpenRouter all accept (see their vision guides). */
@@ -240,6 +271,12 @@ export interface NormalizeImagesOptions {
   /** Overrides DROP_UNPROCESSABLE_IMAGES. */
   dropUnprocessable?: boolean;
   log?: (line: string) => void;
+  /** Tests only: the request's pixel budget, the last-resort clock's budget and its time source. */
+  workBudgetPixels?: number;
+  timeBudgetMs?: number;
+  now?: () => number;
+  /** Tests only: hears the pixels of every decode of a source image and of every encode. */
+  onWork?: (kind: 'decode' | 'encode', pixels: number, attachmentIndex: number) => void;
 }
 
 export interface NormalizeImagesResult {
@@ -267,6 +304,70 @@ export class UnprocessableImageError extends Error {
     super(`Image attachment ${attachmentName} could not be processed: ${reason}`);
     this.name = 'UnprocessableImageError';
   }
+}
+
+/**
+ * Thrown when normalization ran out of time (NORMALIZE_TIME_BUDGET_MS). Not a statement
+ * about any image and never turned into a prompt note or a changed attachment: how long
+ * the work takes depends on the host, and what the models are sent must not.
+ */
+export class ImageNormalizationTimeoutError extends Error {
+  constructor(readonly budgetMs: number, readonly elapsedMs: number) {
+    super(`Image normalization exceeded its ${budgetMs} ms time budget (elapsed: ${elapsedMs} ms)`);
+    this.name = 'ImageNormalizationTimeoutError';
+  }
+}
+
+/** An image whose processing would take the request over REQUEST_WORK_PIXELS. */
+class WorkBudgetError extends Error {
+  constructor() {
+    super('work budget');
+    this.name = 'WorkBudgetError';
+  }
+}
+
+/** Counts the pixels a request has had decoded and encoded, and watches the clock. */
+class WorkMeter {
+  private used = 0;
+  private readonly start: number;
+
+  constructor(
+    private readonly limit: number,
+    private readonly budgetMs: number,
+    private readonly now: () => number,
+    private readonly onWork?: NormalizeImagesOptions['onWork'],
+  ) {
+    this.start = now();
+  }
+
+  /** Before each sharp operation that reads or writes pixels. */
+  spend(kind: 'decode' | 'encode', pixels: number, attachmentIndex: number): void {
+    this.checkTime();
+    if (this.used + pixels > this.limit) throw new WorkBudgetError();
+    this.used += pixels;
+    this.onWork?.(kind, pixels, attachmentIndex);
+  }
+
+  checkTime(): void {
+    const elapsed = this.now() - this.start;
+    if (elapsed > this.budgetMs) throw new ImageNormalizationTimeoutError(this.budgetMs, elapsed);
+  }
+
+  /** Stops one sharp operation at the end of the time budget; libvips reports that as an error. */
+  async run<T>(pipeline: Sharp, output: (pipeline: Sharp) => Promise<T>): Promise<T> {
+    const secondsLeft = Math.max(1, Math.ceil((this.budgetMs - (this.now() - this.start)) / 1000));
+    try {
+      return await output(pipeline.timeout({ seconds: secondsLeft }));
+    } catch (error) {
+      this.checkTime(); // whatever the operation said, the request is out of time
+      throw error;
+    }
+  }
+}
+
+/** Errors that are the request's, not one image's: never swallowed into an omission. */
+function rethrowIfTimeout(error: unknown): void {
+  if (error instanceof ImageNormalizationTimeoutError) throw error;
 }
 
 /**
@@ -304,6 +405,13 @@ export async function normalizeImageAttachments(
   const dropUnprocessable = options.dropUnprocessable ?? dropUnprocessableImagesEnabled();
   const names = Array.isArray(options.names) ? options.names : [];
 
+  const workBudget = options.workBudgetPixels ?? IMAGE_LIMITS.REQUEST_WORK_PIXELS;
+  const meter = new WorkMeter(
+    workBudget,
+    options.timeBudgetMs ?? IMAGE_LIMITS.NORMALIZE_TIME_BUDGET_MS,
+    options.now ?? Date.now,
+    options.onWork,
+  );
   const images: InspectedImage[] = [];
   const changes: ImageChange[] = [];
   const omitted = new Set<number>();
@@ -339,6 +447,7 @@ export async function normalizeImageAttachments(
     if (!mediaType.startsWith('image/')) continue;
 
     const name = attachmentName(names, index);
+    meter.checkTime();
     try {
       images.push(await inspectImage(index, name, mediaType, payload));
     } catch (error) {
@@ -418,10 +527,20 @@ export async function normalizeImageAttachments(
     };
     if (plan.kind !== 'keep') {
       try {
-        const outputs = await render(image, plan, preferredFormats(image.mediaType), maxSide);
+        const outputs = await render(image, plan, preferredFormats(image.mediaType), maxSide, meter);
         setOutputs(entry, plan, outputs, 0);
       } catch (error) {
-        omit(image.index, image.name, describeFailure(error));
+        rethrowIfTimeout(error);
+        if (error instanceof WorkBudgetError) {
+          omit(
+            image.index,
+            image.name,
+            `over the request's image-processing budget of ${Math.round(workBudget / 1_000_000)} megapixels`,
+            `Attachment ${image.name.ref} was omitted: the images of this request need more processing than an arbiter does for one request, and this one came after the budget was used.`,
+          );
+        } else {
+          omit(image.index, image.name, describeFailure(error));
+        }
         continue;
       }
     }
@@ -436,7 +555,7 @@ export async function normalizeImageAttachments(
       fixedBytes += Buffer.byteLength(attachment);
     }
   });
-  const overBudget = await fitRequestSize(prepared, fixedBytes, limits.maxBytes, maxSide, line =>
+  const overBudget = await fitRequestSize(prepared, fixedBytes, limits.maxBytes, maxSide, meter, line =>
     log(`${LOG_PREFIX} ${tag}${line}`),
   );
   for (const entry of overBudget) {
@@ -709,22 +828,57 @@ function scaleSide(length: number, factor: number): number {
   return Math.max(1, Math.floor(length * factor));
 }
 
+/** Pixels decoded once from a source image: what every encode attempt starts from. */
+interface RawImage {
+  data: Buffer;
+  width: number;
+  height: number;
+  channels: 1 | 2 | 3 | 4;
+}
+
 /**
- * Encodes in the first format that is within the per-image size target, and
- * shrinks the image when none of them is.
+ * The one decode of a rendering: the source image, oriented and scaled to
+ * width x height, as sRGB pixels. Default page selection reads only the first
+ * frame of an animated GIF / WebP.
+ */
+async function decodeScaled(image: InspectedImage, width: number, height: number, meter: WorkMeter): Promise<RawImage> {
+  meter.spend('decode', image.width * image.height, image.index);
+  const { data, info } = await meter.run(
+    sharp(image.buffer, decodeOptions()).rotate().resize(width, height, { fit: 'fill' }).toColourspace('srgb').raw(),
+    pipeline => pipeline.toBuffer({ resolveWithObject: true }),
+  );
+  return { data, width: info.width, height: info.height, channels: info.channels as 1 | 2 | 3 | 4 };
+}
+
+/**
+ * Encodes one region of decoded pixels (all of them when `region` is null) in the
+ * first format that is within the per-image size target, and shrinks it when none
+ * of them is. Nothing here reads the source image again.
  *
- * @param make - Builds a fresh pipeline for the image at `factor` of its planned size.
  * @param formats - Formats to try, in order of preference.
  */
 async function encodeWithinSizeLimit(
-  make: (factor: number) => Sharp,
+  raw: RawImage,
+  region: Region | null,
   formats: OutputFormat[],
+  meter: WorkMeter,
+  attachmentIndex: number,
 ): Promise<EncodedImage> {
   const target = Math.floor(IMAGE_LIMITS.MAX_IMAGE_BASE64_BYTES * IMAGE_LIMITS.SAFETY_MARGIN);
+  const fullWidth = region ? region.width : raw.width;
+  const fullHeight = region ? region.height : raw.height;
   let factor = 1;
   for (let attempt = 0; attempt < MAX_ENCODE_ATTEMPTS; attempt++) {
+    const width = factor < 1 ? scaleSide(fullWidth, factor) : fullWidth;
+    const height = factor < 1 ? scaleSide(fullHeight, factor) : fullHeight;
     for (const format of formats) {
-      const { data, info } = await withFormat(make(factor), format).toBuffer({ resolveWithObject: true });
+      meter.spend('encode', width * height, attachmentIndex);
+      let pixels = sharp(raw.data, { raw: { width: raw.width, height: raw.height, channels: raw.channels } });
+      if (region) pixels = pixels.extract(region);
+      if (factor < 1) pixels = pixels.resize(width, height, { fit: 'fill' });
+      const { data, info } = await meter.run(withFormat(pixels, format), pipeline =>
+        pipeline.toBuffer({ resolveWithObject: true }),
+      );
       if (base64Length(data.length) <= target) {
         return { data, format, width: info.width, height: info.height };
       }
@@ -734,53 +888,29 @@ async function encodeWithinSizeLimit(
   throw new Error(`image could not be encoded under ${formatBytes(target)} (base64)`);
 }
 
-/** Renders a resize or tile plan and checks the result against every per-image limit. */
+/**
+ * Renders a resize or tile plan and checks the result against every per-image limit.
+ * The source is decoded and scaled once; a resized image and every tile are encoded
+ * from the same pixels, so the overlapping strips of neighbouring tiles are identical.
+ */
 async function render(
   image: InspectedImage,
   plan: ResizePlan | TilePlan,
   formats: OutputFormat[],
   maxSide: number,
+  meter: WorkMeter,
 ): Promise<EncodedImage[]> {
-  const outputs =
-    plan.kind === 'tile' ? await renderTiles(image, plan, formats) : [await renderResized(image, plan, formats)];
+  const raw = await decodeScaled(image, plan.width, plan.height, meter);
+  const outputs: EncodedImage[] = [];
+  if (plan.kind === 'tile') {
+    for (const region of plan.regions) {
+      outputs.push(await encodeWithinSizeLimit(raw, region, formats, meter, image.index));
+    }
+  } else {
+    outputs.push(await encodeWithinSizeLimit(raw, null, formats, meter, image.index));
+  }
   assertWithinLimits(outputs, maxSide);
   return outputs;
-}
-
-async function renderResized(image: InspectedImage, plan: ResizePlan, formats: OutputFormat[]): Promise<EncodedImage> {
-  // Default page selection reads only the first frame of an animated GIF / WebP.
-  return encodeWithinSizeLimit(
-    factor =>
-      sharp(image.buffer, decodeOptions())
-        .rotate()
-        .resize(scaleSide(plan.width, factor), scaleSide(plan.height, factor), { fit: 'fill' }),
-    formats,
-  );
-}
-
-async function renderTiles(image: InspectedImage, plan: TilePlan, formats: OutputFormat[]): Promise<EncodedImage[]> {
-  // Decode and scale once; every tile is cut from the same pixels, so the
-  // overlapping strips of neighbouring tiles are identical.
-  const { data, info } = await sharp(image.buffer, decodeOptions())
-    .rotate()
-    .resize(plan.width, plan.height, { fit: 'fill' })
-    .toColourspace('srgb')
-    .raw()
-    .toBuffer({ resolveWithObject: true });
-  const raw = { width: info.width, height: info.height, channels: info.channels as 1 | 2 | 3 | 4 };
-
-  const tiles: EncodedImage[] = [];
-  for (const region of plan.regions) {
-    tiles.push(
-      await encodeWithinSizeLimit(factor => {
-        const tile = sharp(data, { raw }).extract(region);
-        return factor < 1
-          ? tile.resize(scaleSide(region.width, factor), scaleSide(region.height, factor), { fit: 'fill' })
-          : tile;
-      }, formats),
-    );
-  }
-  return tiles;
 }
 
 function setOutputs(entry: PreparedImage, rendered: Plan, outputs: EncodedImage[], budgetStep: number): void {
@@ -815,6 +945,7 @@ async function fitRequestSize(
   fixedBytes: number,
   maxBytes: number,
   maxSide: number,
+  meter: WorkMeter,
   log: (line: string) => void,
 ): Promise<PreparedImage[]> {
   const budget = Math.floor(maxBytes * IMAGE_LIMITS.SAFETY_MARGIN);
@@ -845,7 +976,15 @@ async function fitRequestSize(
       // JPEG at the planned size cannot beat outputs that already are exactly that.
       if (entry.triedStep === 1 && entry.outputs?.every(output => output.format === 'jpeg')) continue;
       const key = `${entry.image.index}:${entry.triedStep}`;
-      if (!renders.has(key)) renders.set(key, await renderBudgetStep(entry, maxSide).catch(() => null));
+      if (!renders.has(key)) {
+        renders.set(
+          key,
+          await renderBudgetStep(entry, maxSide, meter).catch(error => {
+            rethrowIfTimeout(error);
+            return null; // the work budget included: the image stays at the size it has
+          }),
+        );
+      }
       const step = renders.get(key);
       if (!step) {
         entry.triedStep = REQUEST_BUDGET_STEPS; // it cannot get smaller; leave it as it is
@@ -890,6 +1029,7 @@ async function fitRequestSize(
 async function renderBudgetStep(
   entry: PreparedImage,
   maxSide: number,
+  meter: WorkMeter,
 ): Promise<{ plan: ResizePlan | TilePlan; outputs: EncodedImage[] }> {
   const { image } = entry;
   const factor = ENCODE_SHRINK_FACTOR ** (entry.triedStep - 1);
@@ -899,7 +1039,7 @@ async function renderBudgetStep(
     base.kind === 'tile'
       ? scaleTilePlan(base, factor)
       : { kind: 'resize', width: scaleSide(base.width, factor), height: scaleSide(base.height, factor) };
-  return { plan, outputs: await render(image, plan, ['jpeg'], maxSide) };
+  return { plan, outputs: await render(image, plan, ['jpeg'], maxSide, meter) };
 }
 
 function byteLength(attachments: string[]): number {

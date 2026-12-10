@@ -9,6 +9,7 @@ import { PreparedAttachments, logAttachmentSummary, prepareAttachments } from '.
 import { fence, fenceTextAttachments } from '../../../utils/textFence';
 import {
   normalizeImageAttachments,
+  ImageNormalizationTimeoutError,
   appendAttachmentNotes,
   attachmentRefs,
   UnprocessableImageError,
@@ -342,6 +343,22 @@ async function textModePOST(parsedBody: unknown, parseFailed: boolean, parseErro
             scores: [] as ScoreOutcome[],
             justification: ''
           }, { status: 400 });
+        }
+        if (error instanceof ImageNormalizationTimeoutError) {
+          // The host could not do the (bounded) image work in time. Sending the images as
+          // received, or fewer of them, would make what this jury sees depend on how busy
+          // this host is: the request fails instead, as a timeout (the External Adapter
+          // does not retry one), with no scores.
+          console.error(`🚨 IMAGE_NORMALIZATION_TIMEOUT: ${error.message}`);
+          return NextResponse.json({
+            error: error.message,
+            scores: [] as ScoreOutcome[],
+            justification: '',
+            timeout: true,
+            error_type: 'image_normalization_timeout',
+            actualDuration: Date.now() - requestStartTime,
+            timeoutLimit: error.budgetMs
+          }, { status: 408 });
         }
         // A bug in normalization must not cost the evaluation: send the attachments as received.
         console.error('Image normalization failed; continuing with the original attachments:', error);

@@ -18,7 +18,7 @@ import { claudeModelReadsPdf } from './pdf-support';
 import { ProviderAttachment, notShownNote, partitionAttachments } from './provider-attachments';
 import { CallControlOptions } from './llm-provider-interface';
 import { JurorTransport, jurorTransportFor } from './juror-transport';
-import { WebAccessOption, anthropicModelSupportsWebTools, shouldUseWebTools, webMaxUses, withWebAccessNote } from './web-access';
+import { WebAccessOption, anthropicModelSupportsWebTools, pagesOutsideAllowedDomains, webMaxUses, webToolPlan, withWebAccessNote } from './web-access';
 import { WebRetrieval, WebRetrievalListener, summarizeAnthropicWebBlocks, webToolsOff } from './web-retrieval';
 
 type ChatInput = Parameters<ChatAnthropic['invoke']>[0];
@@ -63,8 +63,9 @@ export class AnthropicProvider implements LLMProvider {
     if (!this.apiKey) {
       throw new Error('ANTHROPIC_API_KEY is not set');
     }
-    if (options?.webAccess !== false && shouldUseWebTools(prompt) && anthropicModelSupportsWebTools(model)) {
-      const answer = await this.tryWebTools(model, [{ type: 'text', text: withWebAccessNote(prompt) }], options?.onWebRetrieval);
+    const web = options?.webAccess !== false ? webToolPlan(prompt) : null;
+    if (web?.use && anthropicModelSupportsWebTools(model)) {
+      const answer = await this.tryWebTools(model, [{ type: 'text', text: withWebAccessNote(prompt, web.allowedDomains) }], web.allowedDomains, options?.onWebRetrieval);
       if (answer !== null) return answer;
     }
     return this.invokeText(model, prompt, options);
@@ -171,9 +172,10 @@ export class AnthropicProvider implements LLMProvider {
     const noteBlocks = note ? [{ type: "text", text: note }] : [];
 
     // Links in the request are opened by Anthropic's web tools; same inputs as below.
-    if (shouldUseWebTools(prompt, attachments) && anthropicModelSupportsWebTools(model)) {
-      const blocks = [...this.nativeContentBlocks(model, withWebAccessNote(prompt), pdfAttachments, otherAttachments), ...noteBlocks];
-      const answer = await this.tryWebTools(model, blocks, options?.onWebRetrieval);
+    const web = webToolPlan(prompt, attachments);
+    if (web.use && anthropicModelSupportsWebTools(model)) {
+      const blocks = [...this.nativeContentBlocks(model, withWebAccessNote(prompt, web.allowedDomains), pdfAttachments, otherAttachments), ...noteBlocks];
+      const answer = await this.tryWebTools(model, blocks, web.allowedDomains, options?.onWebRetrieval);
       if (answer !== null) return answer;
     }
 
@@ -336,11 +338,20 @@ export class AnthropicProvider implements LLMProvider {
    * null when that request fails: the juror then answers without web access (as
    * every request did before), and the warning says why. onWebRetrieval hears what
    * the tools did, or that they were off for this answer.
+   *
+   * allowedDomains (web-access.ts, webToolPlan) is the only set of hosts the tools may
+   * reach; null is no restriction (AI_WEB_ACCESS=always, no requester link). An answer
+   * that read a page outside the list is not used either: the request's own filter is
+   * the provider's, this check is ours.
    */
-  private async tryWebTools(model: string, content: any[], onWebRetrieval?: WebRetrievalListener): Promise<string | null> {
-    let result: { text: string; retrieval: WebRetrieval };
+  private async tryWebTools(model: string, content: any[], allowedDomains: string[] | null, onWebRetrieval?: WebRetrievalListener): Promise<string | null> {
+    let result: { text: string; retrieval: WebRetrieval; fetched: string[] };
     try {
-      result = await this.generateWithWebTools(model, content);
+      result = await this.generateWithWebTools(model, content, allowedDomains);
+      const outside = pagesOutsideAllowedDomains(result.fetched, allowedDomains);
+      if (outside.length > 0) {
+        throw new Error(`a page outside the requester's sites was opened (${hostForLog(outside[0])})`);
+      }
     } catch (error: any) {
       console.warn(`[${this.providerName}] Web tools failed for ${model} (${error?.message}); answering without web access`);
       onWebRetrieval?.(webToolsOff(error?.message || 'web tools request failed'));
@@ -350,11 +361,15 @@ export class AnthropicProvider implements LLMProvider {
     return result.text;
   }
 
-  private async generateWithWebTools(model: string, content: any[]): Promise<{ text: string; retrieval: WebRetrieval }> {
+  private async generateWithWebTools(model: string, content: any[], allowedDomains: string[] | null): Promise<{ text: string; retrieval: WebRetrieval; fetched: string[] }> {
     const { Anthropic } = await import('@anthropic-ai/sdk');
     const client = new Anthropic({ apiKey: this.apiKey });
     const maxUses = webMaxUses();
-    console.log(`[${this.providerName}] Web tools on for ${model} (web_fetch, web_search; max_uses ${maxUses})`);
+    console.log(`[${this.providerName}] Web tools on for ${model} (web_fetch, web_search; max_uses ${maxUses}; ${allowedDomains ? `sites: ${allowedDomains.join(', ')}` : 'NO SITE RESTRICTION (AI_WEB_ACCESS=always, no requester link)'})`);
+    // web_fetch_20250910 and web_search_20250305 both take allowed_domains: plain host
+    // names, subdomains covered, an empty list rejected (so the field is left out for
+    // "no restriction"). The installed SDK (0.27.x) predates both tools and types neither.
+    const restriction = allowedDomains ? { allowed_domains: allowedDomains } : {};
 
     const messages: any[] = [{ role: 'user', content }];
     const blocks: any[] = []; // every turn's blocks, for the retrieval summary
@@ -364,8 +379,8 @@ export class AnthropicProvider implements LLMProvider {
         messages,
         max_tokens: MODERN_MAX_TOKENS,
         tools: [
-          { type: 'web_fetch_20250910', name: 'web_fetch', max_uses: maxUses, max_content_tokens: WEB_FETCH_MAX_CONTENT_TOKENS },
-          { type: 'web_search_20250305', name: 'web_search', max_uses: maxUses },
+          { type: 'web_fetch_20250910', name: 'web_fetch', max_uses: maxUses, max_content_tokens: WEB_FETCH_MAX_CONTENT_TOKENS, ...restriction },
+          { type: 'web_search_20250305', name: 'web_search', max_uses: maxUses, ...restriction },
         ],
         ...(acceptsSamplingParams(model) ? { temperature: LEGACY_TEMPERATURE } : {})
       } as any, { headers: { 'anthropic-beta': ANTHROPIC_WEB_FETCH_BETA } });
@@ -376,7 +391,7 @@ export class AnthropicProvider implements LLMProvider {
         messages.push({ role: 'assistant', content: response.content });
         continue;
       }
-      return { text: finalAnswerText(response.content), retrieval: summarizeAnthropicWebBlocks(blocks) };
+      return { text: finalAnswerText(response.content), retrieval: summarizeAnthropicWebBlocks(blocks), fetched: fetchedUrls(blocks) };
     }
     throw new Error(`still paused after ${MAX_PAUSE_CONTINUATIONS} continuations`);
   }
@@ -394,4 +409,29 @@ export function finalAnswerText(content: unknown): string {
   });
   const answer = content.slice(lastTool + 1);
   return extractTextContent(answer.length > 0 ? answer : content);
+}
+
+/** The URL of every page a web_fetch returned (not capped like the retrieval summary's list). */
+function fetchedUrls(blocks: any[]): string[] {
+  const requested = new Map<string, unknown>();
+  for (const block of blocks) {
+    if (block?.type === 'server_tool_use' && block.name === 'web_fetch') requested.set(block.id, block.input?.url);
+  }
+  const urls: string[] = [];
+  for (const block of blocks) {
+    if (block?.type !== 'web_fetch_tool_result' || block.content?.type !== 'web_fetch_result') continue;
+    // Both the address asked for and the one the result names (a redirect's target).
+    for (const url of [requested.get(block.tool_use_id), block.content.url]) {
+      if (typeof url === 'string' && url) urls.push(url);
+    }
+  }
+  return urls;
+}
+
+function hostForLog(url: string): string {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return 'unreadable address';
+  }
 }

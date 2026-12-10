@@ -250,6 +250,8 @@ test('M10: a waiter that is handed the slot and then refused (the memory, the lo
 });
 
 test('M10: at most MAX_SLOT_WAITERS runs wait; one more is refused at once', async () => {
+  // 3, not 8: each waiter holds one of the adapter's 10 evaluation slots while it waits (second review 2026-12-09).
+  assert.equal(MAX_SLOT_WAITERS, 3);
   const capacity = waiting();
   const first = await admit(capacity);
   const queue = Array.from({ length: MAX_SLOT_WAITERS }, () => admit(capacity));

@@ -61,7 +61,12 @@ export const ATTACHMENT_NAME_MAX = 80;
 // The words a label uses to say who supplied a block, and the pre-prompt's word for the one
 // party whose blocks may set criteria (config/prePromptConfig.ts). Separators are whatever
 // fenceLabel leaves between words, underscores included.
-const PROVENANCE_WORDS = /requester|supplied[\W_]*by|submitted[\W_]*for[\W_]*evaluation|text[\W_]*extracted[\W_]*from/gi;
+//
+// A denylist, and hardening only: who supplied a block stands FIRST on the label and the name
+// last (fenceAttachment), so a name cannot displace it. The list covers the common other
+// spellings of the same claim ("requestor", "bounty creator", "provided by": review
+// 2026-12-09 second round, item 7) and will never cover every one.
+const PROVENANCE_WORDS = /request[eo]rs?|requesting[\W_]*party|(?:bounty|task)[\W_]*(?:creator|owner|poster|issuer|sponsor)|(?:supplied|provided|uploaded)[\W_]*by|submitted[\W_]*for[\W_]*evaluation|text[\W_]*extracted[\W_]*from/gi;
 
 /**
  * A file's name as a label shows it: on one line, at most ATTACHMENT_NAME_MAX characters, cut

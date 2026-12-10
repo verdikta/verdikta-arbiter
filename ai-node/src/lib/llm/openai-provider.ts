@@ -12,7 +12,7 @@ import { ChatOpenAI } from "@langchain/openai";
 import { HumanMessage } from '@langchain/core/messages';
 import { modelConfig } from '../../config/models';
 import { AttachmentContext, attachmentRequestError } from './attachment-errors';
-import { WebAccessOption, openAIModelSupportsWebSearch, shouldUseWebTools, webMaxUses, withWebAccessNote } from './web-access';
+import { WebAccessOption, openAIModelSupportsWebSearch, pagesOutsideAllowedDomains, webMaxUses, webToolPlan, withWebAccessNote } from './web-access';
 import { WebRetrieval, summarizeOpenAIWebSearch, webToolsOff } from './web-retrieval';
 import { jurorTransportFor } from './juror-transport';
 import { isGpt5FamilyModel } from './openai-model-family';
@@ -84,8 +84,9 @@ export class OpenAIProvider implements LLMProvider {
     options?: { reasoning?: { effort?: 'low' | 'medium' | 'high' }, verbosity?: 'low' | 'medium' | 'high' } & WebAccessOption & CallControlOptions
   ): Promise<string> {
     // Links in the prompt are opened by OpenAI's web_search tool (Responses API).
-    if (options?.webAccess !== false && shouldUseWebTools(prompt) && openAIModelSupportsWebSearch(model)) {
-      const answer = await this.tryWebSearch(model, [{ type: 'input_text', text: withWebAccessNote(prompt) }], options);
+    const web = options?.webAccess !== false ? webToolPlan(prompt) : null;
+    if (web?.use && openAIModelSupportsWebSearch(model)) {
+      const answer = await this.tryWebSearch(model, [{ type: 'input_text', text: withWebAccessNote(prompt, web.allowedDomains) }], web.allowedDomains, options);
       if (answer !== null) return answer;
     }
 
@@ -279,9 +280,10 @@ export class OpenAIProvider implements LLMProvider {
     }
 
     // Links in the request are opened by OpenAI's web_search tool; same inputs as below.
-    if (shouldUseWebTools(prompt, attachments) && openAIModelSupportsWebSearch(model)) {
-      const input = this.responsesInputContent(model, withWebAccessNote(prompt), pdfAttachments, otherAttachments);
-      const answer = await this.tryWebSearch(model, input, options);
+    const web = webToolPlan(prompt, attachments);
+    if (web.use && openAIModelSupportsWebSearch(model)) {
+      const input = this.responsesInputContent(model, withWebAccessNote(prompt, web.allowedDomains), pdfAttachments, otherAttachments);
+      const answer = await this.tryWebSearch(model, input, web.allowedDomains, options);
       if (answer !== null) return answer;
     }
 
@@ -556,15 +558,27 @@ export class OpenAIProvider implements LLMProvider {
    * fails: the juror then answers without web access (as every request did
    * before), and the warning says why. options.onWebRetrieval hears what the
    * tool did, or that it was off for this answer.
+   *
+   * allowedDomains (web-access.ts, webToolPlan) is the only set of hosts the tool may
+   * reach; null is no restriction (AI_WEB_ACCESS=always, no requester link). OpenAI's
+   * tool is one tool that both searches and opens pages, so there is no fetch-only form
+   * to fall back to: an answer whose open_page actions name a page outside the list is
+   * not used, whatever the request's filter did, and a model that rejects the filter
+   * fails the web request (the juror then answers without web access).
    */
   private async tryWebSearch(
     model: string,
     content: any[],
+    allowedDomains: string[] | null,
     options?: { reasoning?: { effort?: 'low' | 'medium' | 'high' }, verbosity?: 'low' | 'medium' | 'high' } & WebAccessOption
   ): Promise<string | null> {
-    let result: { text: string; retrieval: WebRetrieval };
+    let result: { text: string; retrieval: WebRetrieval; opened: string[] };
     try {
-      result = await this.generateWithWebSearch(model, content, options);
+      result = await this.generateWithWebSearch(model, content, allowedDomains, options);
+      const outside = pagesOutsideAllowedDomains(result.opened, allowedDomains);
+      if (outside.length > 0) {
+        throw new Error(`a page outside the requester's sites was opened (${hostForLog(outside[0])})`);
+      }
     } catch (error: any) {
       console.warn(`[${this.providerName}] Web search failed for ${model} (${error?.message}); answering without web access`);
       options?.onWebRetrieval?.(webToolsOff(error?.message || 'web search request failed'));
@@ -577,20 +591,27 @@ export class OpenAIProvider implements LLMProvider {
   private async generateWithWebSearch(
     model: string,
     content: any[],
+    allowedDomains: string[] | null,
     options?: { reasoning?: { effort?: 'low' | 'medium' | 'high' }, verbosity?: 'low' | 'medium' | 'high' }
-  ): Promise<{ text: string; retrieval: WebRetrieval }> {
+  ): Promise<{ text: string; retrieval: WebRetrieval; opened: string[] }> {
     const { OpenAI } = await import('openai');
     const client = new OpenAI({ apiKey: this.apiKey });
     const id = model.toLowerCase().split('/').pop() || '';
     // Only the GPT-5 and o-series models take a reasoning effort on the Responses API.
     const takesReasoning = /^(gpt-5|o3|o4)/.test(id);
     const maxUses = webMaxUses();
-    console.log(`[${this.providerName}] Web search on for ${model} (Responses API; max_tool_calls ${maxUses})`);
+    console.log(`[${this.providerName}] Web search on for ${model} (Responses API; max_tool_calls ${maxUses}; ${allowedDomains ? `sites: ${allowedDomains.join(', ')}` : 'NO SITE RESTRICTION (AI_WEB_ACCESS=always, no requester link)'})`);
+    // The Responses API `web_search` tool takes filters.allowed_domains: host names without
+    // a scheme, subdomains covered. The installed SDK (5.12.x) types only the older
+    // `web_search_preview`, which has no filter, so the tool is sent untyped as before.
+    const webSearch = allowedDomains
+      ? { type: 'web_search', filters: { allowed_domains: allowedDomains } }
+      : { type: 'web_search' };
 
     const response: any = await client.responses.create({
       model,
       input: [{ role: 'user', content }],
-      tools: [{ type: 'web_search' }],
+      tools: [webSearch],
       max_tool_calls: maxUses,
       max_output_tokens: takesReasoning ? parseInt(process.env.REASONING_MODEL_MAX_TOKENS || '16000') : 4000,
       ...(takesReasoning && { reasoning: { effort: options?.reasoning?.effort || 'medium' } }),
@@ -601,7 +622,25 @@ export class OpenAIProvider implements LLMProvider {
     if (!text) {
       throw new Error(`no text in the response (status ${response?.status})`);
     }
-    return { text, retrieval: summarizeOpenAIWebSearch(response) };
+    return { text, retrieval: summarizeOpenAIWebSearch(response), opened: openedPageUrls(response) };
+  }
+}
+
+/** The address of every open_page action, whatever its status (not capped like the retrieval summary's list). */
+function openedPageUrls(response: any): string[] {
+  const urls: string[] = [];
+  for (const item of response?.output || []) {
+    if (item?.type !== 'web_search_call' || item.action?.type !== 'open_page') continue;
+    if (typeof item.action.url === 'string' && item.action.url) urls.push(item.action.url);
+  }
+  return urls;
+}
+
+function hostForLog(url: string): string {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return 'unreadable address';
   }
 }
 
