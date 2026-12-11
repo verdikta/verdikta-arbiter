@@ -19,7 +19,7 @@
     "test": "jest"
   },
   "dependencies": {
-    "@verdikta/common": "1.10.0-beacon.1",
+    "@verdikta/common": "1.10.0-beacon.2",
     "adm-zip": "^0.5.16",
     "axios": "^1.7.7",
     "chalk": "^4.1.2",

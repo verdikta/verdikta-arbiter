@@ -96,9 +96,13 @@ describe('P0 evidence attacks through the real evaluation handler', () => {
     expect(fs.readFileSync(path.join(temp, 'write-marker.txt'), 'utf8')).toBe('ORIGINAL');
   });
 
+  // From @verdikta/common 1.10.0-beacon.2 the request's own validation takes a bare CID only (its pattern is
+  // anchored at both ends), so the suffix is refused there as an invalid request (400). Under beacon.1 it passed
+  // validation and the adapter's parser refused it (500). Either way: no fetch, no commitment.
   test.each(['../escape', '#/../../escape', '?extra=1'])('rejects an outer CID suffix %s before fetching', async suffix => {
     const result = await evaluate(request(`1:${PRIMARY}${suffix}`));
-    expect(result.statusCode).toBe(500);
+    expect(result.statusCode).toBe(400);
+    expect(result.error).toBe('Invalid evaluation request');
     expect(mockState.fetch).not.toHaveBeenCalled();
     expect(saved).not.toHaveBeenCalled();
   });

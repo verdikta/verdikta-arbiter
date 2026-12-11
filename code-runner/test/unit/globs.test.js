@@ -63,12 +63,17 @@ function counted(globs) {
   return { list, count };
 }
 
-test('M9: the count is of compilations: matchesAny compiles once a call', () => {
+// From @verdikta/common 1.10.0-beacon.2, matchesAny keeps a list's compilation (by the list, and by its contents), so
+// a list is compiled once however it is asked. Under beacon.1 these counts were 3 and 4: once a call.
+test('M9: the count is of compilations: a list is compiled once, path by path or as a batch', () => {
   const { list, count } = counted(['src/**', 'lib/*']);
   for (const p of ['src/a', 'lib/b', 'c']) matchesAny(p, list);
-  assert.equal(count.compiled, 3);
+  assert.equal(count.compiled, 1);
   matchingPaths(['src/a', 'lib/b', 'c', 'd/e'], list);
-  assert.equal(count.compiled, 4, 'one more for four paths');
+  assert.equal(count.compiled, 1, 'none more for four paths');
+  const fresh = counted(['zz/**', 'yy/*']);
+  matchingPaths(['src/a', 'lib/b', 'c', 'd/e'], fresh.list);
+  assert.equal(fresh.count.compiled, 1, 'another list is compiled, once');
 });
 
 /** A snapshot of `n` files in the work tree, as parseManifest gives it. */
@@ -169,5 +174,5 @@ test('M9: the pack\'s call-site filter answers for the listed files in one pass 
   for (const e of many) assert.equal(keep(e.path), e.path.startsWith('src/'));
   assert.equal(count.compiled, 1, 'and none when git grep names them');
   assert.equal(keep('lib/sub/Z.sol'), false);
-  assert.equal(count.compiled, 2, 'a path beyond the listed files is asked alone');
+  assert.equal(count.compiled, 1, 'a path beyond the listed files is asked alone, of the compilation common kept');
 });

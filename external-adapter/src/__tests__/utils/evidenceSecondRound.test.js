@@ -23,7 +23,7 @@ const { jsonObject } = require('../../codeReview/archiveMembers');
 
 const quiet = { info() {}, warn() {}, error() {}, debug() {} };
 const { archiveService: commonArchiveService } = createClient({ logging: { level: 'error', console: false } });
-// the unpublished @verdikta/common 1.10.0-beacon.2, where its checkout sits beside this repository
+// @verdikta/common's own checkout, where it sits beside this repository (the release after the installed one, while one is unpublished)
 const beacon2 = (() => {
   try {
     const Service = require(path.resolve(__dirname, '../../../../../common/src/services/archiveService.js'));
@@ -253,8 +253,8 @@ describe('review 2026-12-09, second round', () => {
       'a wrapper, nested empty directories and macOS metadata': [...wrapped, dir('work/empty/'), dir('other/deep/'), { name: '__MACOSX/._work', data: Buffer.from('x') }, { name: '.DS_Store', data: Buffer.from('y') }],
       'no wrapper: two folders with files': [{ name: 'one/manifest.json', data: json(SUBMISSION_MANIFEST) }, { name: 'two/readme.txt', data: Buffer.from('r') }]
     };
-    const extractors = [['@verdikta/common 1.10.0-beacon.1 (installed)', commonArchiveService],
-      ...(beacon2 ? [['@verdikta/common 1.10.0-beacon.2 (checkout)', beacon2]] : [])];
+    const extractors = [['@verdikta/common (installed)', commonArchiveService],
+      ...(beacon2 ? [['@verdikta/common (checkout)', beacon2]] : [])];
 
     it.each(Object.keys(shapes))('%s: the same root and the same files as common\'s extractArchive', async (shape) => {
       const archive = zip(shapes[shape]);

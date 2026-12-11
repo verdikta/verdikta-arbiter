@@ -251,9 +251,18 @@ describe('review 2026-12-09: sizes, counts and structures decided before anythin
     const manyReferences = Array.from({ length: 600 }, (_, i) => `ref ${i}`);
     const longReference = [`ref 0: ${filler}`];
 
-    it('common\'s own schema accepts them (the reason the adapter bounds them)', async () => {
-      const text = JSON.stringify({ query: 'Here is my submitted work, please evaluate.', references: Array.from({ length: 600 }, (_, i) => `ref ${i}: ${filler}`) });
-      await expect(validator.validatePrimaryFile(text, { archiveRole: 'bCID' })).resolves.toBeDefined();
+    // Under @verdikta/common 1.10.0-beacon.1 its schema accepted all three, which is why the adapter bounds them
+    // itself; from beacon.2 common draws the same lines (its src/utils/limits.js), as a malformed archive.
+    it.each([
+      ['600 references', () => ({ references: manyReferences }), /"references" must contain less than or equal to 64 items/],
+      ['one reference of 1,087 characters', () => ({ references: longReference }), /"references\[0\]" length must be less than or equal to 500 characters/],
+      ['a primary file over 512 KiB', () => ({ references: Array.from({ length: 600 }, (_, i) => `ref ${i}: ${filler}`) }), /the primary file is \d+ bytes; the limit is 524288/]
+    ])('common\'s own schema refuses %s too, with the adapter\'s limits', async (_label, more, message) => {
+      const text = JSON.stringify({ query: 'Here is my submitted work, please evaluate.', ...more() });
+      const refused = await validator.validatePrimaryFile(text, { archiveRole: 'bCID' }).catch((e) => e);
+      expect(refused).toBeInstanceOf(Error);
+      expect(refused.name).toBe('MalformedArchiveError');
+      expect(refused.message).toMatch(message);
     });
 
     it.each([
@@ -302,12 +311,16 @@ describe('review 2026-12-09: sizes, counts and structures decided before anythin
         ['notes.bin', stray, { stored: true }]], { zip64: true });
     }
 
-    it('the reviewer\'s archive: common refuses it with a plain Error, and the adapter\'s own check now answers first', async () => {
+    // @verdikta/common 1.10.0-beacon.1 refused this archive with ARCHIVE_ENTRY_COUNT, a plain Error. beacon.2 reads
+    // the end record the archive's own locator names, so the stray one inside notes.bin is data and the archive
+    // extracts. The adapter reads every zip64 end-record signature as one (assertZipRecordCount's comment), answers
+    // before common is asked, and so gives the same verdict on either release.
+    it('the reviewer\'s archive: common extracts it, and the adapter\'s own check answers first with a verdict', async () => {
       const archive = strayCountArchive();
       expect(archive.length).toBeLessThan(1024);
       const common = await commonArchiveService.extractArchive(archive, 'archive_x.zip', temp).catch((e) => e);
-      expect(common.code).toBe('ARCHIVE_ENTRY_COUNT');
-      expect(isWorkBudgetError(common)).toBe(false);
+      expect(typeof common).toBe('string');
+      expect(fs.existsSync(path.join(common, 'notes.bin'))).toBe(true);
       commonExtract.mockClear();
 
       let own;
