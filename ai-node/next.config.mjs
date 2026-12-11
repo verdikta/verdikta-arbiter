@@ -7,6 +7,10 @@ const nextConfig = {
       config.externals.push({
         'textract': 'commonjs textract',
         'mammoth': 'commonjs mammoth',
+        // unzipper 0.12 (through @verdikta/common from 1.10.0-beacon.2) names this optional S3 client
+        // inside Open.s3_v3, which nothing here calls. It is not installed, and webpack fails the
+        // whole route on a module it cannot resolve: left as a runtime require, it is never reached.
+        '@aws-sdk/client-s3': 'commonjs @aws-sdk/client-s3',
       });
     }
     
