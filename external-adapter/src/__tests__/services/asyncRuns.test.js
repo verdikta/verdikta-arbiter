@@ -47,8 +47,8 @@ describe('which requests are answered asynchronously', () => {
     expect(maxQueueWaitFromEnv({})).toBe(120_000);
     expect(maxQueueWaitFromEnv({ EA_MAX_QUEUE_WAIT_MS: '0' })).toBe(0);         // no limit
     expect(maxQueueWaitFromEnv({ EA_MAX_QUEUE_WAIT_MS: 'soon' })).toBe(120_000);
-    expect(maxQueuedFromEnv({})).toBe(30);
-    expect(maxQueuedFromEnv({ EA_MAX_CONCURRENT_EVALUATIONS: '4' })).toBe(12);
+    expect(maxQueuedFromEnv({})).toBe(100);                                    // ten jobs, 16 rounds of six seats at once
+    expect(maxQueuedFromEnv({ EA_MAX_CONCURRENT_EVALUATIONS: '4' })).toBe(40);
     expect(maxQueuedFromEnv({ EA_MAX_QUEUED_EVALUATIONS: '5' })).toBe(5);
   });
 });

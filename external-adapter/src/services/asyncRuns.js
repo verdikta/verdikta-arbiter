@@ -26,9 +26,15 @@
  *    round is 300 s and an evaluation takes one to four minutes, so a commit started that late lands
  *    after its round; evaluating it would spend model calls for nothing and hold a slot that a
  *    fresh request could use.
- *  - At most EA_MAX_QUEUED_EVALUATIONS (3 x the concurrency by default) wait. Past that a commit is
- *    refused at once (the caller answers 503, the run fails): more could not start within the wait
- *    limit anyway, and a requester sending many rounds cannot grow this process's memory.
+ *  - At most EA_MAX_QUEUED_EVALUATIONS (10 x the concurrency by default: 100) wait. Past that a
+ *    commit is refused at once (the caller answers 503, the run fails), so a requester sending many
+ *    rounds cannot grow this process's memory. It is a bound on memory, not the judge of what can
+ *    still be in time: that is EA_MAX_QUEUE_WAIT_MS, which knows how fast the slots turn over. The
+ *    default was 3 x until the testnet run of 2026-12-14: eight rounds at once put 48 commits on
+ *    one node's ten jobs, the 8 past 10 running + 30 waiting were refused, and two rounds failed,
+ *    while the 40 taken were all answered within 21 s (about 5 s an evaluation). A refused seat
+ *    and one that waited too long cost the arbiter the same, so a queue place is never the worse
+ *    choice; a waiting request holds only its small JSON body.
  *  - An evaluation has EA_MAX_EVALUATION_MS (900 s by default, counted from the request's arrival;
  *    0 = no limit) to answer. The longest honest one is a code review, 780 s. Past that its run is
  *    resumed with an error and its slot is freed (review 2026-12-02: a manifest that keeps the
@@ -41,7 +47,7 @@ const RESUME_PATH = /^\/(?:.*\/)?v2\/resume\/[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){
 const DEFAULT_MAX_CONCURRENT = 10;
 const DEFAULT_MAX_QUEUE_WAIT_MS = 120_000;
 const DEFAULT_MAX_EVALUATION_MS = 900_000;
-const QUEUE_FACTOR = 3;
+const QUEUE_FACTOR = 10;
 const RESUME_TRIES = 6;
 const GIVEN_UP = Symbol('given up');
 

@@ -91,9 +91,11 @@ AI_TIMEOUT=300000              # Request timeout when calling the AI Node (ms)
 # A commit that has waited this long for a slot is not evaluated (its run fails, no commit for that
 # seat): started that late it would land after its round, at the cost of the model calls. 0 = no limit.
 # EA_MAX_QUEUE_WAIT_MS=120000
-# How many commits may wait for a slot (default 3 x EA_MAX_CONCURRENT_EVALUATIONS); past that a
-# commit is refused at once.
-# EA_MAX_QUEUED_EVALUATIONS=30
+# How many commits may wait for a slot (default 10 x EA_MAX_CONCURRENT_EVALUATIONS); past that a
+# commit is refused at once and that seat does not commit. It bounds memory only: whether a waiting
+# commit is still worth evaluating is EA_MAX_QUEUE_WAIT_MS's call. Running plus waiting is what one
+# node can take in a burst: 110 by default, 18 simultaneous rounds of six seats on its ten jobs.
+# EA_MAX_QUEUED_EVALUATIONS=100
 # An evaluation that has not answered this long after its request arrived is given up: its run fails
 # (no commit for that seat) and its slot is freed. The longest honest one is a code review, 780 s.
 # 0 = no limit.
