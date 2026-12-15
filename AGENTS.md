@@ -78,7 +78,9 @@ dispatcher's `MIGRATION.md`. The two example apps
 
 ```solidity
 struct Jury { uint8 K; uint8 M; uint8 N; uint8 P; uint40 timeout; }
-// K drawn, M promoted, N counted, P clustered; timeout in seconds, run from the draw
+// K drawn, M promoted, N counted, P clustered; timeout in seconds, run from the draw.
+// A late close (30 s to promote) and promotion (revealWindow, 120 s) extend the deadline:
+// a result can come up to draw + timeout + 150 s. Read getRoundInfo(aggId).deadline.
 
 // submit (payable; ETH prepay topped up from ethOwed credit, any excess back to credit)
 function requestAIEvaluationWithApproval(
