@@ -1,0 +1,218 @@
+# Operating automatic model releases
+
+This opt-in path is for ordinary evaluation jobs on the v1 dispatcher. It does
+not change registration, contracts, a funded agreement, the code-review path or
+the archive format. The matching client is [Common PR 49](https://github.com/verdikta/verdikta-common/pull/49).
+Existing installations keep their current behavior until configured.
+
+## What changes at release time
+
+1. A scheduled catalog check identifies newly listed, missing and repriced
+   models. A maintainer approves a priced list of exact releases. The first
+   release for a job must include every still-supported jury needed by existing
+   agreements. Include their appeal windows in the support deadline.
+2. Operators configure limits once. The scheduled sync tests their own keys,
+   requires each approved route to answer correctly and stages the signed list
+   **before** reporting ready. A failed probe leaves the working cache in place.
+   A staged node can already serve the literal jury. The publication date
+   controls when applications offer it. Permissionless callers can send their
+   own archives at any time.
+3. After 14 days the publisher checks the current registry, fresh signatures,
+   commit capacity and concentration. Applications can pick up the new signed
+   list over HTTPS. A missing signature costs capacity but confers no vote.
+4. Every responding managed node runs the exact models selected at query time
+   or abstains. Consensus still handles outlying scores. A signature records
+   a test result and the published output records what a node reports. Neither
+   proves that an arbitrary operator executed the model.
+
+## Publisher
+
+Use Node 20 and install the normal AI Node and External Adapter dependencies.
+Run commands from the repository or install root. Store state in a private
+directory outside the directories replaced during upgrades. Keep the signing
+key out of the serving directory. Replace the example paths below.
+
+```sh
+ctl=external-adapter/scripts/model-releases
+umask 077
+mkdir -p "$HOME/releases/public"
+node "$ctl" keygen "$HOME/releases/publisher.pem" > "$HOME/releases/publisher.pub"
+node "$ctl" discover "$HOME/releases/inventory.json"
+```
+
+Run discovery daily. The first run establishes a baseline. It uses the public
+OpenRouter listing and configured OpenAI, Anthropic and xAI accounts. Compare
+the reported changes with provider retirement notices. A missing or incomplete
+listing merits investigation. Neither the catalog nor benchmark popularity
+authorizes a substitution. Keep local Ollama jobs on their existing path.
+Class 130 stays unchanged during Hyperbolic retirement. Prefer an explicitly
+priced OpenRouter route for open models. Constrain BYOK fallback in the account.
+
+Make a release file like the following. It illustrates the shape, with dummy IDs
+and rates. Set the three timestamps in Unix milliseconds, the announcement to
+the current time, activation at least 14 days later and expiry to the supported
+service deadline. Increment the revision for each change. Class 5555 on Base
+Sepolia alone permits immediate activation and a single owner for testing.
+
+```json
+{
+  "schema": 1, "classId": 128, "chainId": 84532, "revision": 1,
+  "announcedAt": 1800000000000, "activateAt": 1801209600000, "expiresAt": 1810000000000,
+  "capMicros": 500000, "maxJurors": 5, "maxRuns": 2, "maxIterations": 3,
+  "models": [
+    {"provider":"openai","model":"example-2026-12-01",
+     "inputTokens":20000,"outputTokens":2000,"inputRate":2000000,"outputRate":10000000,
+     "routes":[{"backend":"native","id":"example-2026-12-01","returns":"example-2026-12-01"}]},
+    {"provider":"anthropic","model":"example-fixed",
+     "inputTokens":20000,"outputTokens":2000,"inputRate":2000000,"outputRate":10000000,
+     "routes":[{"backend":"native","id":"example-fixed","returns":"example-fixed"},
+       {"backend":"openrouter","id":"anthropic/example-fixed","returns":"anthropic/example-fixed","upstream":"anthropic"}]}
+  ],
+  "justifier":{"provider":"openai","model":"example-2026-12-01",
+    "inputTokens":30000,"outputTokens":2000,"inputRate":2000000,"outputRate":10000000,
+    "routes":[{"backend":"native","id":"example-2026-12-01","returns":"example-2026-12-01"}]}
+}
+```
+
+Prices are integer micro-USD per million tokens, plus optional fixedMicros
+per call. Use conservative upper rates across all authorized routes, including
+gateway fees, context tiers and any fixed charges. Check every fixed ID and
+expected response against provider documentation. The publisher is trusted
+for identity equivalence, capabilities and price ceilings. The program rejects
+known moving aliases and dropped snapshot dates. It cannot detect every alias
+or a supplier changing its price. Set provider account limits too.
+
+For text, the request must fit the priced input allowance using serialized UTF-8
+bytes plus 512 for framing. For binary media, set fullContext to true **only**
+when inputTokens covers the entire provider context at the highest applicable
+price. Managed requests refuse unpriced media, PDF degradation and calls that
+need web tools. Preserve a separate job for workloads requiring those features.
+Test representative archives with real routes before release. A short access
+probe cannot establish decision quality, latency on large inputs or media support.
+
+```sh
+node "$ctl" announce spec.json "$HOME/releases/publisher.pem" "$HOME/releases/public/candidate.json"
+node "$ctl" publish publisher.json "$HOME/releases/public/candidate.json" "$HOME/releases/public/active.json"
+```
+
+Set MODEL_RPC_URL privately for publish. In publisher.json set chainId,
+classId, aggregator (v1 address), privateKey (file path), reports (list of
+HTTPS URLs or local files), and delegates. Each delegates key is a lowercase
+operator contract address. Each value contains its lowercase owner address
+and publicKey (PEM text of the dedicated probe key). Verify delegation with
+the owner independently before enrollment. Never collect provider keys or
+wallet secrets. The publisher checks the live contract owner at the roster
+block. Run publish periodically under a single writer. Exit 2 means a hold.
+Serve only signed public artifacts. Keep a separate feed for each network and class.
+
+Continue refreshing coverage for the active release during notice for its
+successor. Keep both candidates and their reports at distinct paths. Once an
+operator stages a newer revision, use the renew command with the same arguments
+as sync on the older feed. It probes only an already staged list and signs a
+fresh report without modifying its position in the cache. Never overwrite the current state with
+an older revision. A signed active file expires after 24 hours or at the
+release deadline, whichever is earlier. A client must stop offering expired
+work. A rollback uses a higher revision with the last supported list.
+
+## Operator
+
+Use a separate state directory for each managed installation. Bind this policy
+to a set of jobs with a common model and cost policy. A job shared across classes
+does not reliably disclose which class the requester used. Split incompatible
+jobs before opting in. Ordinary jobs outside the configured set retain their
+existing behavior. Class 5555 on Base Sepolia uses an additional direct-request
+check against the existing testnet aggregator to keep shared 128 and 133 traffic
+out of the exercise.
+
+```sh
+ctl=external-adapter/scripts/model-releases
+umask 077
+state="$HOME/model-policy"
+mkdir -p "$state"
+node "$ctl" keygen "$state/probe.pem" > "$state/probe.pub"
+node "$ctl" sync "$state/policy.json" https://example.org/candidate.json "$state/report.json"
+```
+
+Set policy.json to an object with chainId, classId, publisher (pinned PEM
+text), operator (lowercase operator address), jobs (lowercase 0x-prefixed
+bytes32 IDs from the keeper), capMicros (maximum acceptable class cap),
+dailyMicros and probeDailyMicros. Budgets are positive integers in micro-USD.
+Use the keeper's bytes32 encoding of the 32 ASCII job digits, not the raw UUID.
+The probe key stays local. Only share the signed report and public key.
+
+Set VERDIKTA_MODEL_POLICY to the same absolute policy.json path in both
+external-adapter/.env and ai-node/.env.local. For a shared 5555 canary only,
+set VERDIKTA_MODEL_TESTNET_RPC in the adapter to a Base Sepolia HTTP endpoint.
+Restart both services after the first successful sync. Verify config and a real
+request before providing a report to the publisher. No rebuild is needed to
+refresh data. The CLI loads the AI Node environment and uses the same managed
+transport as actual requests. Honor the deployment's runtime environment when
+scheduling it. Schedule sync and report distribution every six hours, alert on
+nonzero status and keep the state directory private. Authorizing sync permits
+a paid probe for each model and the justifier on each run. No probes run by default.
+
+Charges are reserved conservatively for all counts and iterations, one possible
+repair for each call and a final explanation. A failed or timed-out request
+keeps its reservation. No automatic refunds. The UTC daily ledger is shared
+by processes on one filesystem. Review the provider bill against recorded
+usage. A stale lock after a crash requires verifying that no writer remains
+before removing that specific lock. The class cap constrains a single evaluation.
+Daily exhaustion and unavailable keys can still cause missed assignments.
+
+## Readiness and acceptance
+
+Read the jobs, active state, fees and quorum at one block. Reject a pool or
+shortlist smaller than K because seats could repeat. Require K ready jobs, 95%
+coverage (one missing job allowed in smaller pools), and no more missing jobs
+than K minus M minus one where the deployment allows a spare. This is a worst
+case across selection weights. For six polls and four commits, a single absent
+job leaves five possible commits even if selected. Two missing jobs consume
+the reserve. Outside the isolated canary, require two owners and at least M
+ready jobs outside the largest owner. This is a diversity check, not proof of
+independence or a guarantee against outages. Recheck when fees or ownership
+change. A valid fee ceiling must cover the Kth cheapest ready job. The roster
+can change after publication.
+
+If the pool stays too concentrated, use an unused successor class and repeat
+the readiness check there. Verify registrations and outstanding agreements
+first. Class 133 is already used for stake attestation. No script changes stake,
+registrations or contracts.
+
+Run the following checks from the repository root.
+
+```sh
+node --test external-adapter/scripts/model-releases/check.test.cjs
+(cd ai-node && npm test -- --runInBand rank-and-justify.releases)
+(cd e2e && npm test -- --runInBand)
+```
+
+For the release gate use the [canary runbook](../release-runbook.md).
+The manual model-release L4 scenario requires class 5555, Base Sepolia, the
+expected arbiter commit and Common version. Stage the exact jury in
+e2e/archives/contract-vuln/manifest.json and a priced explanation model. Require a
+matching release hash and both returned juror IDs on every report. Run the
+incomplete-jury negative control as well. Do not enable this policy on mainnet
+as part of the test.
+
+## Scheduling example
+
+Use a scheduler with the same Node version and AI environment as the services.
+These examples assume an HTTPS mirror for public JSON and a private state
+directory mounted on the same machine as the publishing process. The operator
+makes only its signed report accessible to the publisher. Point the publisher's
+reports list to the relevant HTTPS mirrors or files. Replace the example paths.
+
+```cron
+# Operator. The report changes atomically even when a provider fails a probe.
+13 */6 * * * cd "$HOME/verdikta-arbiter-node" && node external-adapter/scripts/model-releases sync "$HOME/model-policy/policy.json" https://example.org/candidate.json "$HOME/reports/128.json"
+
+# Publisher, with MODEL_RPC_URL supplied by the service environment.
+0 6 * * * cd "$HOME/verdikta-arbiter" && node external-adapter/scripts/model-releases discover "$HOME/releases/inventory.json"
+43 * * * * cd "$HOME/verdikta-arbiter" && node external-adapter/scripts/model-releases publish "$HOME/releases/publisher.json" "$HOME/releases/public/candidate.json" "$HOME/releases/public/active.json"
+```
+
+During notice, renew the outgoing release on a separate schedule and keep
+publishing it until the incoming release first passes. Do not run two publishers
+simultaneously against the same output. Set up delivery of scheduler errors and
+report changes to the operator. The publisher must independently review prices
+and provider sunset notices. Discovery never authorizes arbitrary paid models.

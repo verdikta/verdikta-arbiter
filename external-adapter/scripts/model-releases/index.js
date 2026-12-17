@@ -24,14 +24,17 @@ async function source(location) {
   return JSON.parse(text);
 }
 
-async function stage(p, envelope, post = fetch) {
+async function stage(p, envelope, post = fetch, renew = false) {
   const now = Date.now();
   const r = candidate(envelope, p, now);
   const file = path.join(p.dir, 'ready.json');
   const releases = fs.existsSync(file) ? read(file).releases : [];
   const prior = releases[0]?.data;
   const hash = digest(r);
-  if (prior && (prior.revision > r.revision ||
+  if (renew && !releases.some(e => digest(e.data) === hash)) {
+    throw new Error('Renewal requires the exact staged release');
+  }
+  if (!renew && prior && (prior.revision > r.revision ||
       (prior.revision === r.revision && digest(prior) !== hash))) throw new Error('Stale or conflicting candidate');
   const data = { hash, operator: p.operator, jobs: p.jobs, at: now, pass: false };
   const models = [...r.models, r.justifier];
@@ -51,19 +54,19 @@ async function stage(p, envelope, post = fetch) {
     // Stage before reporting success. Existing commitments can still use
     // the older lists up to their respective signed expiration times.
     const retained = releases.filter(e => e.data.expiresAt > now && e.data.revision < r.revision);
-    write(file, { releases: [envelope, ...retained] });
+    if (!renew) write(file, { releases: [envelope, ...retained] });
     data.pass = true;
   }
   return { data, failures };
 }
 
-async function sync(policy, location, output) {
+async function sync(policy, location, output, renew = false) {
   const p = loadPolicy(path.resolve(policy));
   const key = fs.readFileSync(path.join(p.dir, 'probe.pem'));
   const lock = path.join(p.dir, 'sync.lock');
   fs.mkdirSync(lock);
   try {
-    const result = await stage(p, await source(location));
+    const result = await stage(p, await source(location), fetch, renew);
     write(output, sign('verdikta-ready-v1', result.data, key));
     console.log(JSON.stringify(result));
     if (!result.data.pass) process.exitCode = 2;
@@ -109,16 +112,16 @@ async function main([command, a, b, c]) {
       throw new Error('Invalid notice period');
     }
     write(c, sign('verdikta-candidate-v1', r, fs.readFileSync(b)));
-  } else if (command === 'sync') {
+  } else if (command === 'sync' || command === 'renew') {
     require(require.resolve('@next/env', { paths: [path.resolve(__dirname, '../../../ai-node')] })).loadEnvConfig(path.resolve(__dirname, '../../../ai-node'));
-    await sync(a, b, c);
+    await sync(a, b, c, command === 'renew');
   } else if (command === 'publish') {
     await publish(a, b, c);
   } else if (command === 'discover') {
     require(require.resolve('@next/env', { paths: [path.resolve(__dirname, '../../../ai-node')] })).loadEnvConfig(path.resolve(__dirname, '../../../ai-node'));
     await require('./inventory').discover(a);
   } else {
-    throw new Error('Expected keygen, discover, announce, sync or publish');
+    throw new Error('Expected keygen, discover, announce, sync, renew or publish');
   }
 }
 

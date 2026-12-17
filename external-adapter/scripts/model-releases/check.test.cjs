@@ -114,6 +114,12 @@ test('candidate stages before positive report, is enforced per job, preserves ca
   assert.throws(()=>admit(body,file),/already reserved/);
   ctx.aggregation='two';
   assert.throws(()=>admit(body,file),/exhausted/);
+  policy.probeDailyMicros = 300000;
+  await assert.rejects(stage(policy,next,async()=>good(),true),/Renewal/);
+  assert.ok((await stage(policy,next,async()=>good())).data.pass);
+  await assert.rejects(stage(policy,envelope,async()=>good()),/Stale/);
+  assert.ok((await stage(policy,envelope,async()=>good(),true)).data.pass);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir,'ready.json'))).releases[0].data.revision,2);
   ctx.job='other';
   assert.equal(admit(body,file),null);
 });
