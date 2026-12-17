@@ -116,7 +116,113 @@ an older revision. A signed active file expires after 24 hours or at the
 release deadline, whichever is earlier. A client must stop offering expired
 work. A rollback uses a higher revision with the last supported list.
 
-## Operator
+## Assisted operator setup
+
+Run the existing installer or upgrader. This feature defaults off for new
+installations. Automatic setup requires cron, a trusted publisher profile
+and registered v1 jobs dedicated to a single class. The Base Sepolia 5555
+test configuration alone can share jobs. The installer never changes a
+registration or chooses a different class. Review mixed installations
+separately, including the shared adapter's timeout retry behavior.
+
+1. Opt in to automatic model updates. Use a profile bundled in
+   `installer/config/model-release.json` or supply the trusted local file
+   when prompted. A missing profile never authorizes a provider call.
+2. Review the signed class cap and suggested daily access-check limit. The
+   suggestion covers eight checks at today's maximum rates, allowing for a
+   current and an upcoming release four times a day. Enter a daily evaluation
+   budget that covers at least one class cap. The two daily limits add up.
+   Confirm before any paid probe. Use decimal USD with up to six places.
+3. Setup checks the installed registration, creates a private Ed25519 key and
+   tests every current model and the justifier. On success it stages the list,
+   installs a six-hour cron entry and sets the same policy path for both
+   services. A deferred service start defers reporting too.
+4. Startup compares both live health responses with the policy fingerprint.
+   Only then does it post the signed result and public key. If enrollment is
+   pending, confirm the displayed SHA-256 fingerprint with the publisher
+   through an independent channel. The next scheduled check retries. For an
+   immediate retry after approval, run the following from the install root.
+
+```sh
+node external-adapter/scripts/model-releases/operator.js finish
+```
+
+A successful report means the publisher received it. Publication still
+depends on the class-wide checks. A failed first probe leaves both services
+unchanged. A failed requested setup or first verification returns exit 3
+after the normal install or upgrade. An enrollment acknowledgment (HTTP 202)
+leaves `model-policy/awaiting-approval` until a report is accepted. A delivery
+failure leaves `verify-pending` for retry. A stopped node skips scheduled
+checks. Direct cron output to monitored mail to catch later failures.
+
+Keep the private `model-policy/` directory across upgrades. It holds the
+trusted profile, key, budgets, cache and ledgers. A normal upgrade preserves
+them and repairs the cron entry. Omit the setup answers on subsequent upgrades.
+Changing the network, operator or job IDs requires reviewing the binding.
+To pause paid background checks remove only the corresponding
+`# verdikta-models-...` line using `crontab -e`. To leave automated management
+permanently, also move the profile out of the state directory and remove the
+model settings in both service environment files during a maintenance stop.
+Keep the ledgers, private key and any outstanding obligations intact.
+
+Unattended first setup requires these explicit answers. The numbers below
+illustrate separate budgets. Choose values appropriate to the signed list.
+
+```sh
+VA_MODEL_UPDATES=y
+VA_MODEL_PROFILE=/absolute/path/model-release.json
+VA_MODEL_CAP_USD=0.50
+VA_MODEL_DAILY_USD=10
+VA_MODEL_PROBE_USD=2
+```
+
+### Publisher prerequisites for assisted setup
+
+Distribute a trusted profile through the release process. This example uses
+placeholder URLs and a placeholder PEM. No public service is assumed. Pin
+the actual public key and aggregator for the intended deployment.
+
+```json
+{
+  "chainId": 84532, "classId": 128,
+  "aggregator": "0xe8a385E473EA710c5a88Cc72681a16a26fe380e4",
+  "publisher": "-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----\n",
+  "currentUrl": "https://example.org/128/current-candidate.json",
+  "candidateUrl": "https://example.org/128/next-candidate.json",
+  "reportUrl": "https://example.org/reports"
+}
+```
+
+Both feed URLs serve signed candidate envelopes. Keep the current URL on the
+list needed today and the optional second URL on the incoming proposal.
+Point both to the same signed candidate between upgrades. While they differ
+the scheduled job renews the current list first. Applications continue to
+use the signed **active** envelope only.
+
+The publisher can receive signed reports using an existing HTTPS inbox or run
+`node external-adapter/scripts/model-releases/inbox.js /path/to/inbox.json`
+on a separate publisher host behind a rate-limited HTTPS reverse proxy. The
+receiver binds only to 127.0.0.1 port 8383 and accepts POST /reports. Do not
+put publisher private keys on the receiver. Set these fields in inbox.json.
+
+- `reportDirectory` is an existing private absolute directory. Configure the
+  same directory in publisher.json to include the received reports.
+- `hashes` lists allowed lowercase release digests from the publisher's signed
+  candidates. Print one with
+  `node -e "console.log(require('./ai-node/src/lib/model-updates/catalog').digest(require('./candidate.json').data))"`.
+- `delegates` has one entry for each pre-listed lowercase operator address.
+  For a new key start with an empty object as that address's value. The inbox
+  stores a pending public key and returns 202. Confirm the fingerprint of
+  the exact PEM bytes against the owner over a trusted channel. Only then set
+  the verified publicKey and owner in both delegate maps. A conflicting key
+  returns 409 and requires manual investigation. Unknown operators cannot
+  enroll. A signed report never authorizes its own signing key.
+
+The receiver accepts signed reports for approved keys and hashes, rejects
+older replacements, and stores each operator and release separately. The
+publisher still checks ownership and job coverage at a single chain block.
+
+## Manual operator setup
 
 Use a separate state directory for each managed installation. Bind this policy
 to a set of jobs with a common model and cost policy. A job shared across classes
@@ -183,7 +289,7 @@ registrations or contracts.
 Run the following checks from the repository root.
 
 ```sh
-node --test external-adapter/scripts/model-releases/check.test.cjs
+node --test external-adapter/scripts/model-releases/*.test.cjs
 (cd ai-node && npm test -- --runInBand rank-and-justify.releases)
 (cd e2e && npm test -- --runInBand)
 ```
@@ -196,7 +302,7 @@ matching release hash and both returned juror IDs on every report. Run the
 incomplete-jury negative control as well. Do not enable this policy on mainnet
 as part of the test.
 
-## Scheduling example
+## Manual scheduling example
 
 Use a scheduler with the same Node version and AI environment as the services.
 These examples assume an HTTPS mirror for public JSON and a private state

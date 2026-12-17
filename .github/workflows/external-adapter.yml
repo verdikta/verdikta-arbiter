@@ -34,7 +34,7 @@ jobs:
         working-directory: external-adapter
         run: npm ci
       - name: Model releases
-        run: node --test external-adapter/scripts/model-releases/check.test.cjs
+        run: node --test external-adapter/scripts/model-releases/*.test.cjs
       - name: Unit tests
         working-directory: external-adapter
         run: npm test

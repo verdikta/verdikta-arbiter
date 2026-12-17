@@ -1227,6 +1227,15 @@ if [ -x "$INSTALL_DIR/code-review-sandbox.sh" ] && [ "$SKIP_TO_REGISTRATION" = "
     fi
 fi
 
+# Configure model releases before the normal service start. An optional
+# setup failure must never prevent a restart or trip the upgrade ERR trap.
+MODEL_SETUP_FAILED=0
+source "$INSTALLER_DIR/lib/model-releases.sh"
+configure_model_releases "$INSTALL_DIR" || MODEL_SETUP_FAILED=1
+if [ "$MODEL_SETUP_FAILED" = 1 ]; then
+    echo "Model setup incomplete. Continuing with the normal service startup." >&2
+fi
+
 # Ask if user wants to start services now (this should happen in both normal and resume modes)
 echo
 if [ "$SKIP_TO_REGISTRATION" = "true" ]; then
@@ -1344,3 +1353,8 @@ if [ "$KEYS_FUNDED" != "true" ]; then
     echo ""
 fi
 echo "Thank you for using Verdikta Arbiter Node!"
+
+if [ "$MODEL_SETUP_FAILED" = 1 ] || { [ "$SERVICES_STARTED_FOR_DOCTOR" = 1 ] && [ -f "$INSTALL_DIR/model-policy/verify-pending" ]; }; then
+    echo "Model readiness is incomplete. Review the message above and retry setup." >&2
+    exit 3
+fi

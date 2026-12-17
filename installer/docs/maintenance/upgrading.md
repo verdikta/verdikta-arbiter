@@ -36,6 +36,22 @@ It also supports:
 - Optional Chainlink config regeneration from template
 - Optional Chainlink key funding/top-off
 
+## Optional automatic model updates
+
+Choose automatic model updates during install or upgrade to set up a dedicated
+class. The installer checks the registration and offers spending limits based
+on the signed model list. Enter the daily evaluation budget in USD and confirm
+the separate daily access-check budget. The installer generates a private
+signing key, tests your provider access and schedules checks every six hours.
+It verifies both services after startup. If enrollment is pending, confirm the
+displayed public key fingerprint with the publisher. No wallet signature or
+provider credentials need to leave the machine.
+
+The default is off. An existing setup retains its settings on upgrade.
+The publisher must supply a trusted release profile for your network and
+class. See the [operator guide](https://github.com/verdikta/verdikta-arbiter/blob/main/docs/development/model-releases.md)
+for prerequisites, budget accounting and manual setup.
+
 ## Before you upgrade
 
 Make sure:

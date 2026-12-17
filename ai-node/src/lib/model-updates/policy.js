@@ -7,6 +7,19 @@ const { providerFor, select } = require('./transport');
 
 const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 
+// Match both running services to the installer's policy without exposing its
+// path, spending limits, job list or provider credentials on the health API.
+function policyHealth() {
+  const file = process.env.VERDIKTA_MODEL_POLICY;
+  if (!file) return {};
+  try {
+    loadPolicy(file);
+    return { modelPolicyHash: require('node:crypto').createHash('sha256').update(fs.readFileSync(file)).digest('hex') };
+  } catch {
+    return { modelPolicyHash: null };
+  }
+}
+
 function write(file, data) {
   const tmp = file + '.' + process.pid + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
@@ -93,4 +106,4 @@ function admit(body, file = process.env.VERDIKTA_MODEL_POLICY, now = Date.now())
   };
 }
 
-module.exports = { admit, loadPolicy, reserve, candidate, read, write };
+module.exports = { admit, loadPolicy, reserve, candidate, read, write, policyHealth };

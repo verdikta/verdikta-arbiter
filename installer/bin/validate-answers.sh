@@ -50,7 +50,19 @@ echo "Validating unattended answers ($MODE)..." >&2
 # ---- keys common to install and upgrade -----------------------------------
 check_yes_no_keys VA_CONTINUE_ON_RPC_FAILURE VA_PULL_OLLAMA_MODELS VA_INSTALL_CRON \
     VA_INSTALL_LOG_ROTATION_CRON VA_STATUS_PAGE_REPORTING VA_FUND_KEYS \
-    VA_START_SERVICES VA_RESTART_SERVICES VA_INSTALL_BOOT_SERVICE
+    VA_START_SERVICES VA_RESTART_SERVICES VA_INSTALL_BOOT_SERVICE VA_MODEL_UPDATES
+
+if is_yes "${VA_MODEL_UPDATES:-}"; then
+    for key in VA_MODEL_CAP_USD VA_MODEL_DAILY_USD VA_MODEL_PROBE_USD; do
+        amount="${!key:-}"
+        if ! [[ "$amount" =~ ^[0-9]{1,9}([.][0-9]{1,6})?$ ]] || ! [[ "$amount" =~ [1-9] ]]; then
+            problem "$key must be positive USD with at most six decimal places"
+        fi
+    done
+    if [ -n "${VA_MODEL_PROFILE:-}" ] && { [[ "$VA_MODEL_PROFILE" != /* ]] || [ ! -f "$VA_MODEL_PROFILE" ] || [ ! -r "$VA_MODEL_PROFILE" ]; }; then
+        problem "VA_MODEL_PROFILE must be an absolute path to a readable publisher profile"
+    fi
+fi
 
 if [ -n "${VA_FUND_AMOUNT:-}" ]; then
     if ! [[ "$VA_FUND_AMOUNT" =~ ^[0-9]+\.?[0-9]*$ ]] || ! awk "BEGIN{exit !($VA_FUND_AMOUNT > 0)}"; then

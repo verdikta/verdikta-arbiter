@@ -92,7 +92,14 @@ async function publish(configFile, location, output) {
   const release = validate(verify(await source(location), pub, 'verdikta-candidate-v1'));
   if (release.chainId !== conf.chainId || release.classId !== conf.classId ||
       !process.env.MODEL_RPC_URL) throw new Error('Publisher configuration mismatch');
-  const reports = await Promise.all(conf.reports.map(url => source(url).catch(() => null)));
+  const locations = [...(conf.reports || [])];
+  if (conf.reportDirectory) {
+    const hash = digest(release);
+    for (const operator of Object.keys(conf.delegates)) {
+      if (/^0x[a-f0-9]{40}$/.test(operator)) locations.push(path.join(conf.reportDirectory, operator + '-' + hash + '.json'));
+    }
+  }
+  const reports = await Promise.all(locations.map(url => source(url).catch(() => null)));
   const pool = await snapshot(release, conf.aggregator, process.env.MODEL_RPC_URL);
   const result = gate(release, pool, reports, conf.delegates);
   console.log(JSON.stringify(result));
