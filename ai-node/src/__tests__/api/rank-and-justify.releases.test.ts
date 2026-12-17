@@ -70,6 +70,7 @@ test('exact repeated jury, one justification and no spend on duplicate dispatch'
   const response = await request('first', 2);
   expect(response.status).toBe(200);
   const json = await response.json();
+  expect(json.justification).toContain('RESULT (computed by the arbiter');
   expect(json.metadata.model_release.hash).toBe(digest(release));
   expect(json.metadata.model_release.calls).toHaveLength(9);
   expect(json.metadata.model_release.reservedMicros).toBe(17 * 21000);

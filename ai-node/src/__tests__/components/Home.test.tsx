@@ -8,11 +8,11 @@ import Home from '../../app/page';
 
 // Mock the ImageUpload component
 jest.mock('../../components/ImageUpload', () => ({
-  ImageUpload: ({ onImageUpload }) => (
+  ImageUpload: ({ onImageUpload }: { onImageUpload: (file: File | null) => void }) => (
     <input
       type="file"
       data-testid="image-upload"
-      onChange={(e) => onImageUpload(e.target.files[0])}
+      onChange={(e) => onImageUpload(e.target.files?.[0] ?? null)}
     />
   ),
 }));

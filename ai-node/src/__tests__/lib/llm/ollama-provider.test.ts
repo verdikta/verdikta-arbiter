@@ -12,9 +12,6 @@ describe('OllamaProvider', () => {
     jest.clearAllMocks();
     provider = new OllamaProvider('http://localhost:11434');
     
-    // Mock the log function
-    provider.log = jest.fn();
-    
     // Update mock to match local setup
     global.fetch = jest.fn().mockResolvedValue({
       ok: true,
@@ -32,7 +29,7 @@ describe('OllamaProvider', () => {
   describe('Image Format Validation', () => {
     test('rejects unsupported image formats', async () => {
       await provider.initialize();
-      jest.spyOn(provider, 'supportsImages').mockResolvedValue(true);
+      jest.spyOn(provider, 'supportsImages').mockReturnValue(true);
 
       await expect(provider.generateResponseWithImage(
         'Describe this image',
@@ -44,7 +41,7 @@ describe('OllamaProvider', () => {
 
     test('accepts supported image formats', async () => {
       await provider.initialize();
-      jest.spyOn(provider, 'supportsImages').mockResolvedValue(true);
+      jest.spyOn(provider, 'supportsImages').mockReturnValue(true);
       
       // Mock successful response for this test
       global.fetch = jest.fn().mockResolvedValue({
@@ -77,7 +74,7 @@ describe('OllamaProvider', () => {
   describe('File Size Validation', () => {
     test('rejects oversized images', async () => {
       await provider.initialize();
-      jest.spyOn(provider, 'supportsImages').mockResolvedValue(true);
+      jest.spyOn(provider, 'supportsImages').mockReturnValue(true);
       
       const largeBase64String = 'A'.repeat(30 * 1024 * 1024);
 

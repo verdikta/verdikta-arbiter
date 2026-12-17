@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server';
 import { POST } from '../../app/api/rank-and-justify/route';
 import { LLMFactory } from '../../lib/llm/llm-factory';
-import { generateJustification } from '../../app/api/rank-and-justify/route';
 import { withPartialJury } from '../../../test-support/jury-quorum';
 
 interface ScoreOutcome {
@@ -673,17 +672,11 @@ describe('POST /api/rank-and-justify', () => {
     });
   });
 
-  test('generateJustification should return a valid justification', async () => {
-    // Reference existing test from rank-and-justify.test.ts
-    startLine: 400
-    endLine: 450
-  });
-
   describe('Parallel Processing Verification Tests', () => {
     // These tests verify that parallel processing produces identical results to serial processing
     test('should produce identical results with multiple models processed in parallel', async () => {
       // Create deterministic mock responses
-      const mockResponses = {
+      const mockResponses: Record<string, string> = {
         'OpenAI-gpt-4': JSON.stringify({
           score: [400000, 300000, 200000, 100000],
           justification: "OpenAI model justification for parallel test."

@@ -1,10 +1,5 @@
 // src/__tests__/api/generate.test.ts
 
-// Polyfill TextEncoder for Node.js
-import { TextEncoder, TextDecoder } from 'util';
-global.TextEncoder = TextEncoder;
-global.TextDecoder = TextDecoder;
-
 // 1. Mock Dependencies Before Importing Modules That Use Them
 
 // Mock the LLMFactory module
