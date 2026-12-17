@@ -120,18 +120,20 @@ work. A rollback uses a higher revision with the last supported list.
 
 Run the existing installer or upgrader. This feature defaults off for new
 installations. Automatic setup requires cron, a trusted publisher profile
-and registered v1 jobs dedicated to a single class. The Base Sepolia 5555
-test configuration alone can share jobs. The installer never changes a
-registration or chooses a different class. Review mixed installations
-separately, including the shared adapter's timeout retry behavior.
+and registered v1 jobs. Keep existing job IDs even when a job serves several
+classes. The installer reads each job's classes from the keeper at one block.
+It shows which classes the profile covers and which remain outside automatic
+updates. It never changes a registration, fee or contract.
 
 1. Opt in to automatic model updates. Use a profile bundled in
    `installer/config/model-release.json` or supply the trusted local file
    when prompted. A missing profile never authorizes a provider call.
-2. Review the signed class cap and suggested daily access-check limit. The
-   suggestion covers eight checks at today's maximum rates, allowing for a
-   current and an upcoming release four times a day. Enter a daily evaluation
-   budget that covers at least one class cap. The two daily limits add up.
+2. Review each signed class cap. The suggested per-evaluation ceiling is
+   the largest cap. Each class keeps its own lower limit where applicable.
+   The suggested daily access-check budget covers eight rounds across all
+   enabled classes at current rates, allowing for two lists four times a day.
+   Set a daily evaluation budget covering at least the per-evaluation ceiling.
+   Both daily limits span the installation. The two amounts add up.
    Confirm before any paid probe. Use decimal USD with up to six places.
 3. Setup checks the installed registration, creates a private Ed25519 key and
    tests every current model and the justifier. On success it stages the list,
@@ -158,7 +160,8 @@ checks. Direct cron output to monitored mail to catch later failures.
 Keep the private `model-policy/` directory across upgrades. It holds the
 trusted profile, key, budgets, cache and ledgers. A normal upgrade preserves
 them and repairs the cron entry. Omit the setup answers on subsequent upgrades.
-Changing the network, operator or job IDs requires reviewing the binding.
+Changing the network, operator, jobs or class registrations requires reviewing
+the saved policy. A mismatch stops renewal until resolved.
 To pause paid background checks remove only the corresponding
 `# verdikta-models-...` line using `crontab -e`. To leave automated management
 permanently, also move the profile out of the state directory and remove the
@@ -176,6 +179,34 @@ VA_MODEL_DAILY_USD=10
 VA_MODEL_PROBE_USD=2
 ```
 
+### Shared jobs
+
+For example, ten jobs can each serve 128, 131 and 132. Setup tests each
+class once and sends three signed reports, each listing those same ten jobs.
+If only six jobs serve 132, only those six appear in its report. One signing
+key, one schedule and two daily ledgers cover the installation. Each class
+keeps its own signed releases and revision history in `ready-<classId>.json`.
+A feed failure during refresh leaves that cache intact and other classes can
+still renew within the remaining budget.
+
+The installer gives the adapter the installed network RPC in
+`VERDIKTA_MODEL_RPC` for shared jobs. On a commit it checks the configured
+aggregator's request event and direct transaction input against the aggregation
+ID and exact CID payload, including the addendum. A verified class uses its
+own list and limits. A verified class outside the profile or a job with no
+managed class keeps ordinary processing and retries. These ordinary calls
+are outside the managed budgets.
+
+When a contract submits the request or the RPC cannot verify it, the adapter
+cannot rely on a class label in the archive. For a job with managed classes,
+the entire jury must fit one signed release from a managed class on that job.
+All applicable classes need unexpired coverage. Matching classes must agree on
+the exact execution settings, including the justifier. The lowest applicable
+managed cap applies. The arbiter abstains if these checks fail, so some
+premium or legacy requests can go unanswered. Check ongoing agreements
+against the lists before opting in. Managed requests reserve once and skip
+automatic retries after an uncertain failure.
+
 ### Publisher prerequisites for assisted setup
 
 Distribute a trusted profile through the release process. This example uses
@@ -192,6 +223,27 @@ the actual public key and aggregator for the intended deployment.
   "reportUrl": "https://example.org/reports"
 }
 ```
+
+For several classes, keep the network, aggregator, publisher and report URL
+at the top level. Replace the top-level class ID and feed URLs with a
+`classes` array as in this example.
+
+```json
+{
+  "chainId": 8453,
+  "aggregator": "0xd8F38bCBEE43bE3bd31655a563f20c9B3e67142a",
+  "publisher": "-----BEGIN PUBLIC KEY-----\n...\n-----END PUBLIC KEY-----\n",
+  "reportUrl": "https://example.org/reports",
+  "classes": [
+    {"classId": 128, "currentUrl": "https://example.org/128/current.json", "candidateUrl": "https://example.org/128/next.json"},
+    {"classId": 131, "currentUrl": "https://example.org/131/current.json", "candidateUrl": "https://example.org/131/next.json"}
+  ]
+}
+```
+
+Setup skips feeds with no matching registered jobs. The single-class profile
+also works for shared jobs. Keep the Base Sepolia 5555 exercise in a separate
+single-class profile so only verified canary requests take that path.
 
 Both feed URLs serve signed candidate envelopes. Keep the current URL on the
 list needed today and the optional second URL on the incoming proposal.
@@ -224,11 +276,9 @@ publisher still checks ownership and job coverage at a single chain block.
 
 ## Manual operator setup
 
-Use a separate state directory for each managed installation. Bind this policy
-to a set of jobs with a common model and cost policy. A job shared across classes
-does not reliably disclose which class the requester used. Split incompatible
-jobs before opting in. Ordinary jobs outside the configured set retain their
-existing behavior. Class 5555 on Base Sepolia uses an additional direct-request
+Use a separate state directory for each managed installation. The example
+below covers jobs registered to one class. Prefer assisted setup for shared
+jobs so the installer can verify the full set of registrations. Class 5555 on Base Sepolia uses an additional direct-request
 check against the existing testnet aggregator to keep shared 128 and 133 traffic
 out of the exercise.
 
@@ -247,6 +297,11 @@ bytes32 IDs from the keeper), capMicros (maximum acceptable class cap),
 dailyMicros and probeDailyMicros. Budgets are positive integers in micro-USD.
 Use the keeper's bytes32 encoding of the 32 ASCII job digits, not the raw UUID.
 The probe key stays local. Only share the signed report and public key.
+
+For manual shared setup include `aggregator`, `classIds` (managed IDs, first
+equal to `classId`) and `registrations` (map each job ID to all its registered
+class IDs). Supply the network's HTTP RPC via `VERDIKTA_MODEL_RPC` in the
+adapter. Run sync for each class with separate report filenames.
 
 Set VERDIKTA_MODEL_POLICY to the same absolute policy.json path in both
 external-adapter/.env and ai-node/.env.local. For a shared 5555 canary only,

@@ -27,7 +27,7 @@ configure_model_releases() {
         daily="${VA_MODEL_DAILY_USD:-}"
         probes="${VA_MODEL_PROBE_USD:-}"
     else
-        echo "Daily evaluation and access-check limits are separate. The suggested check limit covers eight current checks, allowing for overlapping releases."
+        echo "Each daily limit covers all enabled classes. The suggested access-check limit covers eight rounds at current rates."
         prompt_value "Maximum per evaluation in USD [$suggested_cap]: " cap
         cap=${cap:-$suggested_cap}
         prompt_value "Daily access-check limit in USD [$suggested_probes]: " probes

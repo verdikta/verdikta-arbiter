@@ -361,7 +361,7 @@ class AIClient {
           // if (error.response?.data) { ... }
 
           // A timeout may already have incurred the full managed charge.
-          if (query.arbiterAssignment) {
+          if (query.arbiterAssignment && query.arbiterAssignment.managed !== false) {
             reject(error);
             return;
           }

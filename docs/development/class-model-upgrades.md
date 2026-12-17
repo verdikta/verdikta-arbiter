@@ -160,7 +160,9 @@ A different model could still produce a similar answer. Many arbiters could also
 
 ### What the arbiter enforces locally
 
-The adapter checks the submitted jury against the models and costs allowed for that job. Prefer a dedicated job for each distinct budget or model list. A shared job must support every model its classes offer. If the class is ambiguous, apply the strictest applicable spending limit. Split incompatible jobs before adding a model. Rubric metadata cannot authorize premium spending. Decoding the [original transaction](https://github.com/verdikta/verdikta-arbiter/blob/e951789/external-adapter/src/canaryFault/measure.js#L90-L117) can help with direct requests, but wrappers make that unreliable as a general rule.
+The installer reads all registered classes for each job. Operators keep existing job IDs and one daily evaluation budget. Each class has a signed list, a per-evaluation cap and a separate readiness report for its registered jobs.
+
+For direct requests the adapter can verify the class from the original transaction. Contract-mediated requests can hide it. In that case the entire jury must fit one signed list for the job and stay within its lowest applicable managed cap. If matching classes disagree on model settings, the arbiter abstains. A rubric label cannot authorize premium spending. See [shared jobs](model-releases.md#shared-jobs).
 
 Require every chosen model, count and iteration. Record the requested and returned IDs, route, usage and input form for diagnosis. Check the expected response identity when available. Keep credentials private. Refuse ambiguous mappings and never downgrade or return a partial jury.
 

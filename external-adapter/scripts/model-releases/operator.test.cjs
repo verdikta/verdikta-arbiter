@@ -156,13 +156,18 @@ test('untrusted releases, low budgets and unsafe configuration cause no paid cal
   assert.equal(micros('0.000001'),1);
 });
 
-test('registration is read at one block, mixed classes and the wrong network are refused',async t=>{
+test('registration is read at one block, shared classes are retained and the wrong network is refused',async t=>{
   const {root}=fixture(t);
   const encode=(types,values)=>ethers.utils.defaultAbiCoder.encode(types,values);
   let classes=[128];
+  let lagging=true;
   const provider={_isProvider:true,send:async()=>'0x14a34',getBlockNumber:async()=>42,
     resolveName:async name=>name,call:async(tx,block)=>{
       assert.equal(block,42);
+      if(lagging) {
+        lagging=false;
+        throw new Error('block not found: 0x2a');
+      }
       if(tx.to.toLowerCase()===p.aggregator) return encode(['address'],[address]);
       assert(tx.data.endsWith(job.slice(2)));
       return encode(['uint64[]'],[classes]);
@@ -170,7 +175,9 @@ test('registration is read at one block, mixed classes and the wrong network are
   const lookup=()=>registeredJobs(root,p,()=>provider);
   assert.deepEqual((await lookup()).jobs,[job]);
   classes=[128,131];
-  await assert.rejects(lookup(),/dedicated/);
+  assert.deepEqual((await lookup()).registrations[job],[128,131]);
+  classes=[131,717];
+  await assert.rejects(lookup(),/No registered/);
   provider.send=async()=>'0x1';
   await assert.rejects(lookup(),/Wrong RPC/);
 });
@@ -224,4 +231,65 @@ test('pending enrollment is visible and clears on the next accepted report',asyn
   state.pending=false;
   await run('refresh');
   assert(!fs.existsSync(path.join(dir,'awaiting-approval')));
+});
+
+test('shared job feeds keep revisions and signed readiness separate with one key and budget',async t=>{
+  const {root,dir,file,config,ea,args}=fixture(t);
+  const second = '0x'+'b'.repeat(64);
+  const third = '0x'+'c'.repeat(64);
+  const feeds=[128,131,132].map(classId=>({classId,currentUrl:'https://example.org/'+classId}));
+  write(config,{chainId:p.chainId,aggregator:p.aggregator,publisher,reportUrl:p.reportUrl,classes:feeds});
+  const registrations={[job]:[128,131,717],[second]:[128],[third]:[9191]};
+  const lookup=async()=>({operator:address,jobs:[job,second],registrations,rpc:'https://rpc.invalid'});
+  const signed=new Map([128,131].map(classId=>[classId,sign('verdikta-candidate-v1',{...release,classId},keys.privateKey)]));
+  let blocked=false, calls=0;
+  const results=[];
+  const get=async(url,opts)=>{
+    if(url===p.reportUrl){
+      const body=JSON.parse(opts.body);
+      const key=fs.readFileSync(path.join(dir,'probe.pub'),'utf8');
+      results.push(verify(body,key,'verdikta-ready-v1'));
+      return new Response(null,{status:204});
+    }
+    if(url.startsWith('http://127.0.0.1:')){
+      process.env.VERDIKTA_MODEL_POLICY=file;
+      return Response.json({status:'ok',...policyHealth()});
+    }
+    if(url.startsWith('https://api.openai.com/')){
+      calls++;
+      return Response.json({model:'fixed',usage:{prompt_tokens:2,completion_tokens:2},choices:[{message:{content:'42'}}]});
+    }
+    const id=Number(new URL(url).pathname.slice(1));
+    assert.notEqual(id,132);
+    if (blocked && id===128) return new Response(null,{status:503});
+    return Response.json(signed.get(id));
+  };
+  const run=command=>operator(root,command,args,{lookup,get,cron:()=>{}});
+  await run('preview');
+  args[3]='0.015';
+  await assert.rejects(run('setup'),/budget/);
+  assert.equal(calls,0);
+  args[3]='0.1';
+  await run('setup');
+  assert.deepEqual(read(file).classIds,[128,131]);
+  assert.equal(parse(fs.readFileSync(ea)).VERDIKTA_MODEL_RPC,'https://rpc.invalid');
+  assert.equal(calls,4);
+  await run('finish');
+  assert.equal(calls,4);
+  assert.deepEqual(results.map(r=>r.jobs),[[job,second],[job]]);
+  assert.deepEqual(results.map(r=>r.hash),[128,131].map(id=>digest(signed.get(id).data)));
+  assert.equal(fs.readdirSync(dir).filter(n=>n.startsWith('probe-')).length,1);
+  const ledger=path.join(dir,fs.readdirSync(dir).find(n=>n.startsWith('probe-')));
+  assert.equal(read(ledger).spent,20000);
+  await run('setup');
+  blocked=true;
+  signed.set(131,sign('verdikta-candidate-v1',{...release,classId:131,revision:2},keys.privateKey));
+  await assert.rejects(run('refresh'),/Class 128/);
+  assert.equal(results.length,3);
+  assert.equal(results[2].hash,digest(signed.get(131).data));
+  assert.equal(read(path.join(dir,'ready-128.json')).releases[0].data.revision,1);
+  assert.equal(read(path.join(dir,'ready-131.json')).releases[0].data.revision,2);
+  assert.equal(read(ledger).spent,30000);
+  registrations[job]=[128,131];
+  await assert.rejects(run('refresh'),/changed/);
 });

@@ -17,6 +17,18 @@ async function ownerAt(op, at) {
   }
 }
 
+// A load-balanced RPC may briefly lack the block its peer just reported.
+// Retry only that read, keeping every registration at the same height.
+async function atBlock(at, read) {
+  for (let attempt=0; ; attempt++) {
+    try { return await read(at); }
+    catch (err) {
+      if (attempt>=2 || !/block not found/i.test(err.error?.message || err.message)) throw err;
+      await new Promise(resolve=>setTimeout(resolve,500*(attempt+1)));
+    }
+  }
+}
+
 // Read the v1 pool at one block. Use the entire class, including eligible
 // expensive jobs. A smaller fee ceiling can thin the pool and cause repeats.
 async function snapshot(r, address, rpc) {
@@ -30,7 +42,7 @@ async function snapshot(r, address, rpc) {
     'function oraclesToPoll() view returns (uint256)',
     'function requiredResponses() view returns (uint256)'
   ], reader);
-  const keeper = new ethers.Contract(await agg.reputationKeeper(at), [
+  const keeper = new ethers.Contract(await atBlock(at, opts=>agg.reputationKeeper(opts)), [
     'function getRegisteredOraclesCount() view returns (uint256)',
     'function shortlistSize() view returns (uint256)',
     'function registeredOracles(uint256) view returns (address,bytes32)',
@@ -105,4 +117,4 @@ function gate(r, pool, reports, delegates, now = Date.now()) {
     minFeeCeilingWei: fees[k - 1]?.toString() };
 }
 
-module.exports = { gate, snapshot, ownerAt, DAY, TEST };
+module.exports = { atBlock, gate, snapshot, ownerAt, DAY, TEST };

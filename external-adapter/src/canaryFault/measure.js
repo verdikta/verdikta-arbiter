@@ -16,7 +16,7 @@ const { CANARY_CLASS_ID, CANARY_CHAIN_ID, CANARY_AGGREGATOR } = require('./const
 const READ_TIMEOUT_MS = 5000;
 /** The whole measurement: it comes out of the claim's own deadline. */
 const MEASURE_BUDGET_MS = 15000;
-/** About an hour on Base, under public RPCs' 2,000-block limit: a request's commit dispatch is minutes old. */
+/** About an hour on Base: a request's commit dispatch is minutes old. */
 const LOOKBACK_BLOCKS = 1900;
 
 const aggregator = new ethers.utils.Interface([
@@ -87,18 +87,29 @@ function hexQuantity(value, method) {
   return Number(BigInt(value));
 }
 
+// Some Base RPCs limit a log query to 200 blocks. Most commits need
+// only the first page. All pages share the caller's deadline.
+async function requestLogs(call, address, aggId, head) {
+  if (!Number.isSafeInteger(head) || head < 0) throw new ReadFailed('Invalid block number');
+  const first = Math.max(0, head - LOOKBACK_BLOCKS);
+  for (let end = head; end >= first; end -= 200) {
+    const logs = await call('eth_getLogs', [{
+      address, topics: [REQUEST_TOPIC, aggId],
+      fromBlock: ethers.utils.hexValue(Math.max(first, end - 199)),
+      toBlock: ethers.utils.hexValue(end)
+    }]);
+    if (!Array.isArray(logs)) throw new ReadFailed('eth_getLogs gave no list');
+    if (logs.length) return logs;
+  }
+  return [];
+}
+
 async function refusalFromChain(call, { aggId, jobBytes32, operator }) {
   const chainId = hexQuantity(await call('eth_chainId'), 'eth_chainId');
   if (chainId !== CANARY_CHAIN_ID) return `CHAIN_MEASURED ${chainId}`;
 
   const latest = hexQuantity(await call('eth_blockNumber'), 'eth_blockNumber');
-  const logs = await call('eth_getLogs', [{
-    address: CANARY_AGGREGATOR,
-    topics: [REQUEST_TOPIC, aggId],
-    fromBlock: ethers.utils.hexValue(Math.max(0, latest - LOOKBACK_BLOCKS)),
-    toBlock: ethers.utils.hexValue(latest)
-  }]);
-  if (!Array.isArray(logs)) throw new ReadFailed('eth_getLogs gave no list');
+  const logs = await requestLogs(call,CANARY_AGGREGATOR,aggId,latest);
   const [log] = logs;
   if (logs.length !== 1 || !log || !sameAddress(log.address, CANARY_AGGREGATOR)
     || !Array.isArray(log.topics) || log.topics[0] !== REQUEST_TOPIC || log.topics[1] !== aggId) {
@@ -156,4 +167,4 @@ async function measureRefusal({ rpcUrl, operator, aggId, jobId }) {
   }
 }
 
-module.exports = { measureRefusal, normalAggId, jobIdBytes32 };
+module.exports = { measureRefusal, normalAggId, jobIdBytes32, rpcClient, requestLogs, aggregator, REQUEST_TOPIC };

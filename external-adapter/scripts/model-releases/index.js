@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const lib = '../../../ai-node/src/lib/model-updates/';
-const { read, write, candidate, reserve, loadPolicy } = require(lib + 'policy');
+const { read, write, candidate, reserve, loadPolicy, readyFile, classPolicy } = require(lib + 'policy');
 const { providerFor } = require(lib + 'transport');
 const { validate, digest, verify, callCost } = require(lib + 'catalog');
 const { gate, snapshot, DAY, TEST } = require('./rollout');
@@ -37,7 +37,7 @@ async function source(location, get = fetch) {
 async function stage(p, envelope, post = fetch, renew = false) {
   const now = Date.now();
   const r = candidate(envelope, p, now);
-  const file = path.join(p.dir, 'ready.json');
+  const file = readyFile(p);
   const releases = fs.existsSync(file) ? read(file).releases : [];
   const prior = releases[0]?.data;
   const hash = digest(r);
@@ -71,12 +71,14 @@ async function stage(p, envelope, post = fetch, renew = false) {
 }
 
 async function sync(policy, location, output, renew = false) {
-  const p = loadPolicy(path.resolve(policy));
+  const policyConfig = loadPolicy(path.resolve(policy));
+  const envelope = await source(location);
+  const p = classPolicy(policyConfig, envelope.data.classId);
   const key = fs.readFileSync(path.join(p.dir, 'probe.pem'));
   const lock = path.join(p.dir, 'sync.lock');
   fs.mkdirSync(lock);
   try {
-    const result = await stage(p, await source(location), fetch, renew);
+    const result = await stage(p, envelope, fetch, renew);
     write(output, sign('verdikta-ready-v1', result.data, key));
     console.log(JSON.stringify(result));
     if (!result.data.pass) process.exitCode = 2;
