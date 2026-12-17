@@ -152,6 +152,18 @@ const evaluate = async (request) => {
       throw requestError('Commit/reveal requires a job ID and bytes32 aggregation ID', 400);
     }
     const scope = { jobId: id, aggId, operator: OPERATOR_ADDRESS.toLowerCase() };
+    // This context is built only by the authenticated adapter. It never comes
+    // from an archive. No chain read on normal jobs or stored reveals.
+    async function assignment() {
+      if (!process.env.VERDIKTA_MODEL_POLICY) return {};
+      const { jobIdBytes32, measureRefusal } = require('../canaryFault/measure');
+      const rpcUrl = process.env.VERDIKTA_MODEL_TESTNET_RPC;
+      const canary = !!rpcUrl && modeString === '1' &&
+        (await measureRefusal({ ...scope, rpcUrl })) === null;
+      return { arbiterAssignment: {
+        operator: scope.operator, job: jobIdBytes32(id), aggregation: aggId, canary
+      } };
+    }
     runTag = `[EA ${id} agg=${aggId} mode=${modeString}]`;
     setRunTag(runTag); // fetch-cache log lines made by library code carry this job's tag
     if (devTrustActive(getCodeReviewConfig())) {
@@ -227,6 +239,7 @@ const evaluate = async (request) => {
       
       // Construct query object
       const queryObject = {
+        ...await assignment(),
         prompt: parsedManifest.prompt,
         models: parsedManifest.models,
         iterations: parsedManifest.iterations,
@@ -419,6 +432,7 @@ const evaluate = async (request) => {
 
         // Create final query object
         const queryObject = {
+          ...await assignment(),
           prompt: combinedQueryData.prompt,
           models: primaryManifest.models,
           iterations: primaryManifest.iterations,

@@ -32,7 +32,7 @@ const MACHINE_LINE = /verdikta-(?:disclosure|dispute)/i;
  */
 function isCanaryOnly(scenario) {
   if (scenario.suite === 'l4-claim') return true;
-  if (scenario.expectNoCommit === true) return true;
+  if (scenario.expectNoCommit === true || scenario.expectModelRelease === true) return true;
   // In the addendum, or written into a CID field in the adapter's `cids:addendum` form.
   return [scenario.addendum, scenario.cid, ...(Array.isArray(scenario.cids) ? scenario.cids : [])]
     .some((text) => typeof text === 'string' && MACHINE_LINE.test(text));

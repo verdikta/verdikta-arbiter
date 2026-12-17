@@ -366,6 +366,18 @@ async function textRound(ctx, scenario, { strictEstimate = false, timeoutMs = nu
   }
   const { checks: jChecks, reports } = await justificationChecks(cfg, result.justificationCID, expect);
   checks.push(...jChecks);
+  if (scenario.expectModelRelease) {
+    const hash = reports[0]?.json?.metadata?.model_release?.hash;
+    const expected = ['gpt-5.2-2025-12-11', 'claude-sonnet-4-5-20250929'];
+    const complete = reports.length > 0 && reports.every(({ json }) => {
+      const release = json?.metadata?.model_release;
+      return release && release.hash === hash && /^[a-f0-9]{64}$/.test(hash) &&
+        release.reservedMicros > 0 && expected.every(id => release.calls?.some(
+          call => call.requested === id && call.returned === id && call.output > 0));
+    });
+    console.log(chalk.gray('[l4] model release=' + hash + ' exact jury=' + complete));
+    checks.push(A.assert('arbiter.modelRelease', complete, 'signed release and requested snapshots on all reports'));
+  }
   if (scenario.expectPdfInputs) checks.push(...pdfInputChecks(reports, scenario.expectPdfInputs));
   console.log(chalk.gray(`[l4] ${scenario.id}: fulfilled in ${Math.round((Date.now() - start) / 1000)}s; ${reports.length} revealing arbiter(s)`));
   for (const r of reports) {
