@@ -15,13 +15,23 @@ function sign(kind, data, key) {
   return { kind, data, signature };
 }
 
-async function source(location) {
+async function source(location, get = fetch) {
   if (!location.startsWith('https://')) return read(location);
-  const res = await fetch(location, { redirect: 'error', signal: AbortSignal.timeout(15000) });
-  if (!res.ok) throw new Error('Release HTTP ' + res.status);
-  const text = await res.text();
-  if (text.length > 1024 * 1024) throw new Error('Oversize release');
-  return JSON.parse(text);
+  const res = await get(location, { redirect: 'error', signal: AbortSignal.timeout(15000) });
+  if (!res.ok) {
+    await res.body?.cancel();
+    throw new Error('Release HTTP ' + res.status);
+  }
+  // A report mirror is controlled by one operator. Limit decoded bytes
+  // during download, including compressed or chunked responses.
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of res.body) {
+    bytes += chunk.length;
+    if (bytes > 1024 * 1024) throw new Error('Oversize release');
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
 async function stage(p, envelope, post = fetch, renew = false) {
@@ -132,4 +142,4 @@ if (require.main === module) {
     process.exitCode = 1;
   });
 }
-module.exports = { sign, stage, sync, main };
+module.exports = { sign, stage, sync, main, source };

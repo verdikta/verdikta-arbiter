@@ -102,7 +102,9 @@ operator contract address. Each value contains its lowercase owner address
 and publicKey (PEM text of the dedicated probe key). Verify delegation with
 the owner independently before enrollment. Never collect provider keys or
 wallet secrets. The publisher checks the live contract owner at the roster
-block. Run publish periodically under a single writer. Exit 2 means a hold.
+block. An unreadable owner or missing report leaves those jobs eligible but
+unready. HTTPS reports are limited to 1 MiB each. Run publish periodically
+under a single writer. Exit 2 means a hold.
 Serve only signed public artifacts. Keep a separate feed for each network and class.
 
 Continue refreshing coverage for the active release during notice for its

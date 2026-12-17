@@ -6,8 +6,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { generateKeyPairSync } = require('node:crypto');
-const { sign, stage } = require('./index');
-const { gate, DAY } = require('./rollout');
+const { sign, stage, source } = require('./index');
+const { gate, DAY, ownerAt } = require('./rollout');
 const { inventory } = require('./inventory');
 const lib = '../../../ai-node/src/lib/model-updates/';
 const { admit, write } = require(lib + 'policy');
@@ -49,6 +49,38 @@ test('one silent job cannot veto ten, two leave no margin, thin pool repeats', (
   assert.equal(gate(...pool(10,8)).publish, false);
   assert.ok(gate(...pool(5,5)).reasons.includes('thin pool'));
   assert.ok(gate(...pool(100,95)).reasons.includes('commit margin'));
+});
+
+test('an unreadable operator owner costs one job even with a signed report', async () => {
+  const args = pool(10,10);
+  const j = args[1].jobs[0];
+  const at = { blockTag: 500 };
+  assert.equal(await ownerAt({ owner: async opts => {
+    assert.deepEqual(opts, { ...at, gasLimit: 100000 });
+    return operator;
+  } }, at), operator);
+  j.owner = await ownerAt({ owner: async () => { throw new Error('missing owner'); } }, at);
+  assert.equal(j.owner, null);
+  const result = gate(...args);
+  assert.equal(result.ready, 9);
+  assert.equal(result.publish, true);
+});
+
+test('stop reading an oversized operator report before it finishes', async () => {
+  const url = 'https://example.org/report';
+  assert.deepEqual(await source(url, async () => new Response('{"ok":true}')), {ok:true});
+  let closed = false;
+  async function* chunks() {
+    try {
+      yield Buffer.alloc(1024 * 1024);
+      yield Buffer.alloc(1);
+      assert.fail('download continued');
+    } finally {
+      closed = true;
+    }
+  }
+  await assert.rejects(source(url, async () => ({ok:true,body:chunks()})), /Oversize/);
+  assert.ok(closed);
 });
 
 test('reports are bound to the registered owner, operator, proposal, jobs and freshness', () => {

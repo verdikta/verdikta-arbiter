@@ -6,6 +6,17 @@ const { digest, verify } = require('../../../ai-node/src/lib/model-updates/catal
 const DAY = 86400000;
 const TEST = r => r.chainId === 84532 && r.classId === 5555;
 
+// A registered operator may lack owner() or refuse the call. Count its jobs
+// as eligible but unready, so the normal capacity checks still apply.
+async function ownerAt(op, at) {
+  try {
+    const owner = await op.owner({ ...at, gasLimit: 100000 });
+    return owner === ethers.constants.AddressZero ? null : owner.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
 // Read the v1 pool at one block. Use the entire class, including eligible
 // expensive jobs. A smaller fee ceiling can thin the pool and cause repeats.
 async function snapshot(r, address, rpc) {
@@ -39,7 +50,7 @@ async function snapshot(r, address, rpc) {
     if (!active || (blocked && lock.gt(head.timestamp))) continue;
     if (!owners.has(oracle)) {
       const op = new ethers.Contract(oracle, ['function owner() view returns(address)'], reader);
-      owners.set(oracle, (await op.owner(at)).toLowerCase());
+      owners.set(oracle, await ownerAt(op, at));
     }
     jobs.push({ operator: oracle.toLowerCase(), job, owner: owners.get(oracle), fee: fee.toString() });
   }
@@ -74,7 +85,7 @@ function gate(r, pool, reports, delegates, now = Date.now()) {
   const byOwner = new Map();
   const ready = jobs.filter(j => {
     const report = latest.get(j.operator + ':' + j.job);
-    if (delegates[j.operator]?.owner !== j.owner || report?.pass !== true) return false;
+    if (!j.owner || delegates[j.operator]?.owner !== j.owner || report?.pass !== true) return false;
     byOwner.set(j.owner, (byOwner.get(j.owner) || 0) + 1);
     return true;
   });
@@ -94,4 +105,4 @@ function gate(r, pool, reports, delegates, now = Date.now()) {
     minFeeCeilingWei: fees[k - 1]?.toString() };
 }
 
-module.exports = { gate, snapshot, DAY, TEST };
+module.exports = { gate, snapshot, ownerAt, DAY, TEST };
