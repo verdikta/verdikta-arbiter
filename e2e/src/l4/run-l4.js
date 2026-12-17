@@ -368,7 +368,7 @@ async function textRound(ctx, scenario, { strictEstimate = false, timeoutMs = nu
   checks.push(...jChecks);
   if (scenario.expectModelRelease) {
     const hash = reports[0]?.json?.metadata?.model_release?.hash;
-    const expected = ['gpt-5.2-2025-12-11', 'claude-sonnet-4-5-20250929'];
+    const expected = ['gpt-5.2-2025-12-11', 'claude-sonnet-4-6'];
     const complete = reports.length > 0 && reports.every(({ json }) => {
       const release = json?.metadata?.model_release;
       return release && release.hash === hash && /^[a-f0-9]{64}$/.test(hash) &&
