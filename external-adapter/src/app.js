@@ -46,6 +46,7 @@ function createApp(options = {}) {
     res.json({
       status: 'ok',
       service: SERVICE,
+      ...(process.env.VERDIKTA_MODEL_POLICY && require('../../ai-node/src/lib/model-updates/policy').policyHealth()),
       codeReview: describeCodeReviewConfig(getCodeReviewConfig()),
       canaryFault: describeCanaryFault()
     });

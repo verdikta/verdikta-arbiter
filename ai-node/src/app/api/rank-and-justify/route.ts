@@ -1,5 +1,7 @@
 import { requireServiceAuth } from '../../../lib/service-auth';
 import { NextResponse } from 'next/server';
+import { admit } from '../../../lib/model-updates/policy';
+import { shouldUseWebTools } from '../../../lib/llm/web-access';
 import { LLMFactory } from '../../../lib/llm/llm-factory';
 import { prePromptConfig } from '../../../config/prePromptConfig';
 import { postPromptConfig } from '../../../config/postPromptConfig';
@@ -32,7 +34,7 @@ import path from 'path';
 
 // Load the justifier model name from environment variables
 const JUSTIFIER_MODEL = process.env.JUSTIFIER_MODEL || 'default-justifier-model';
-const [justifierProviderName, justifierModelName] = process.env.JUSTIFIER_MODEL?.split(':') || ['JustifierProvider', 'default-model'];
+const [configuredProvider, configuredModel] = process.env.JUSTIFIER_MODEL?.split(':') || ['JustifierProvider', 'default-model'];
 
 // Timeout configuration (optimized for 300s total budget)
 const MODEL_TIMEOUT_MS = parseInt(process.env.MODEL_TIMEOUT_MS || '120000'); // 120 seconds default
@@ -284,6 +286,15 @@ async function textModePOST(parsedBody: unknown, parseFailed: boolean, parseErro
     }
 
     const prompt = body.prompt;
+    let managed: ReturnType<typeof admit>;
+    try {
+      managed = admit(body);
+    } catch (err) {
+      console.warn('Model policy refused evaluation', err instanceof Error ? err.message : 'configuration');
+      return NextResponse.json({ error: 'Model policy refused evaluation', scores: [], justification: '' }, { status: 400 });
+    }
+    const justifierProviderName = managed?.justifier.provider ?? configuredProvider;
+    const justifierModelName = managed?.justifier.model ?? configuredModel;
     const iterations = body.iterations || 1;
     const models = body.models;
     
@@ -400,6 +411,11 @@ async function textModePOST(parsedBody: unknown, parseFailed: boolean, parseErro
     });
 
     // Initialize data structures
+    if (managed && (prepared.processed.skippedCount > 0 ||
+        warnings.some(w => w.type === 'attachment_omitted' || w.type === 'attachment_processing_error') ||
+        jurors.some(j => j.view.pdfInputs.some(p => p.form !== 'native')))) {
+      return NextResponse.json({ error: 'Evidence outside model release capabilities', scores: [], justification: '' }, { status: 400 });
+    }
     const previousIterationResponses: string[] = [];
     const modelOutputs: number[][][] = [];
     const V_average: number[][] = [];
@@ -488,7 +504,8 @@ async function textModePOST(parsedBody: unknown, parseFailed: boolean, parseErro
               attachmentNoteRefs,
               i + 1,
               body.outcomes,
-              logTiming
+              logTiming,
+              managed?.juror(modelIndex)
             )
             .then(result => {
               cleanup();
@@ -679,7 +696,7 @@ async function textModePOST(parsedBody: unknown, parseFailed: boolean, parseErro
         // Every juror must have answered, unless the operator set a lower share
         // (utils/juryQuorum.ts). Otherwise this is a 400: the External Adapter then commits
         // nothing, and the arbiter does not answer for a jury it did not run.
-        const minSuccessfulModels = requiredJurors(models.length, minSuccessfulModelsPercent(process.env.MIN_SUCCESSFUL_MODELS_PERCENT));
+        const minSuccessfulModels = managed ? models.length : requiredJurors(models.length, minSuccessfulModelsPercent(process.env.MIN_SUCCESSFUL_MODELS_PERCENT));
 
         if (successfulModels < minSuccessfulModels) {
           console.error(`❌ INSUFFICIENT_MODELS: Only ${successfulModels}/${models.length} models succeeded (minimum: ${minSuccessfulModels})`);
@@ -791,7 +808,7 @@ async function textModePOST(parsedBody: unknown, parseFailed: boolean, parseErro
         try {
           console.log(`🏭 JUSTIFIER_PROVIDER: Getting provider for ${justifierProviderName}...`);
           const justifierProviderSetupStart = Date.now();
-          const justifierProvider = await LLMFactory.getProvider(justifierProviderName);
+          const justifierProvider = managed?.explain() ?? await LLMFactory.getProvider(justifierProviderName);
           const justifierProviderSetupTime = Date.now() - justifierProviderSetupStart;
           console.log(`✅ JUSTIFIER_PROVIDER_READY: ${justifierProviderName} provider ready in ${justifierProviderSetupTime}ms`);
           
@@ -989,6 +1006,7 @@ ${finalJustification}\n`);
        justification: finalJustification,
        // Enhanced error reporting fields (backward compatible)
        metadata: {
+         ...(managed && { model_release: managed.metadata }),
          models_requested: models.length,
          models_successful: successfulModelsCount,
          models_failed: failedModelsCount,
@@ -1203,7 +1221,8 @@ async function processModelForIteration(
   refs: string[],
   iterationNumber: number,
   outcomes: string[] | undefined,
-  logTiming: (operation: string, startTime: number, details?: any) => void
+  logTiming: (operation: string, startTime: number, details?: any) => void,
+  managedProvider?: LLMProvider
 ): Promise<{
   modelAverage: number[];
   weight: number;
@@ -1237,7 +1256,7 @@ async function processModelForIteration(
   // Cast to unknown first to avoid type mismatch
   console.log(`🏭 PROVIDER_SETUP: Getting provider for ${modelInfo.provider}...`);
   const providerStartTime = Date.now();
-  const llmProvider = await LLMFactory.getProvider(modelInfo.provider) as unknown as LLMProvider;
+  const llmProvider = managedProvider ?? await LLMFactory.getProvider(modelInfo.provider) as unknown as LLMProvider;
   const providerSetupTime = Date.now() - providerStartTime;
   console.log(`✅ PROVIDER_READY: ${modelInfo.provider} provider ready in ${providerSetupTime}ms`);
   
@@ -1304,6 +1323,9 @@ async function processModelForIteration(
     // One call with what this juror is sent now: its attachments, and the prompt with its notes.
     const call = (view: JurorAttachments): Promise<string> => {
       const callPrompt = promptFor(view.notes);
+      if (managedProvider && shouldUseWebTools(callPrompt, view.attachments)) {
+        throw new Error('Web tools outside model release budget');
+      }
       if (view.attachments.length > 0) {
         logInteraction(`Prompt to ${modelInfo.provider} - ${modelInfo.model} with attachments:\n${callPrompt}\n`);
         return llmProvider.generateResponseWithAttachments!(callPrompt, modelInfo.model, view.attachments, callOptions);
@@ -1316,7 +1338,7 @@ async function processModelForIteration(
       try {
         responseText = await call(juror.view);
       } catch (firstError: any) {
-        if (juror.view.nativePdfs === 0 || !rejectsRequest(firstError)) throw firstError;
+        if (managedProvider || juror.view.nativePdfs === 0 || !rejectsRequest(firstError)) throw firstError;
         // The provider refused the request that carried a PDF as a file. Ask once more
         // with the PDF's text (and the note saying so), for this and every later call.
         const rejection = extractProviderErrorDetails(firstError);

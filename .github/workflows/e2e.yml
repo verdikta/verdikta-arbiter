@@ -200,6 +200,7 @@ jobs:
         run: >-
           npx jest src/__tests__/api/rank-and-justify.quorum.test.ts
           src/__tests__/api/rank-and-justify.redaction.test.ts
+          src/__tests__/api/rank-and-justify.releases.test.ts
           src/__tests__/api/rank-and-justify.test.ts
 
       # A PDF reaches each juror in the best form it can read: the route, the OpenAI and Anthropic

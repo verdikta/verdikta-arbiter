@@ -8,10 +8,10 @@ name: External Adapter
 on:
   pull_request:
     branches: [main, master, claude/stake-attestation]
-    paths: ['external-adapter/**', '.github/workflows/external-adapter.yml']
+    paths: ['ai-node/src/lib/model-updates/**', 'external-adapter/**', '.github/workflows/external-adapter.yml']
   push:
     branches: [main, master, claude/stake-attestation]
-    paths: ['external-adapter/**', '.github/workflows/external-adapter.yml']
+    paths: ['ai-node/src/lib/model-updates/**', 'external-adapter/**', '.github/workflows/external-adapter.yml']
 
 permissions:
   contents: read
@@ -33,6 +33,8 @@ jobs:
       - name: Install
         working-directory: external-adapter
         run: npm ci
+      - name: Model releases
+        run: node --test external-adapter/scripts/model-releases/*.test.cjs
       - name: Unit tests
         working-directory: external-adapter
         run: npm test

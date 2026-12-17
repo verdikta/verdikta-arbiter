@@ -36,6 +36,25 @@ It also supports:
 - Optional Chainlink config regeneration from template
 - Optional Chainlink key funding/top-off
 
+## Optional automatic model updates
+
+Choose automatic model updates during install or upgrade. Keep the same jobs
+even if each serves several classes. The installer reads their registrations,
+shows which classes the publisher profile covers and suggests spending limits
+across all enabled classes. Enter the daily evaluation budget in USD and confirm
+the separate daily access-check budget. The installer generates a private
+signing key, tests your provider access and schedules checks every six hours.
+It verifies both services after startup. If enrollment is pending, confirm the
+displayed public key fingerprint with the publisher. No wallet signature or
+provider credentials need to leave the machine.
+
+The default is off. An existing setup retains its settings on upgrade.
+The publisher must supply a trusted release profile for your network and
+classes. Each class gets a separate readiness report. When a request's class
+cannot be verified, the entire jury must fit a signed list for the job within
+the lowest applicable managed cap. Some requests may be declined. See the [operator guide](https://github.com/verdikta/verdikta-arbiter/blob/main/docs/development/model-releases.md)
+for prerequisites, budget accounting and manual setup.
+
 ## Before you upgrade
 
 Make sure:

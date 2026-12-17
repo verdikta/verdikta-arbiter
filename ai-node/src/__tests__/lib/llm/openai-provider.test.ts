@@ -116,7 +116,7 @@ describe('OpenAIProvider', () => {
 
   test('generateResponseWithAttachments returns expected response', async () => {
     const mockInvoke = jest.fn().mockResolvedValue({ content: 'Mocked response with attachments' });
-    (ChatOpenAI as jest.Mock).mockImplementation(() => ({
+    (ChatOpenAI as unknown as jest.Mock).mockImplementation(() => ({
       invoke: mockInvoke
     }));
 
@@ -173,7 +173,7 @@ describe('OpenAIProvider', () => {
 
   test('generateResponseWithImage accepts all valid image formats', async () => {
     const mockInvoke = jest.fn().mockResolvedValue({ content: 'Mocked image response' });
-    (ChatOpenAI as jest.Mock).mockImplementation(() => ({
+    (ChatOpenAI as unknown as jest.Mock).mockImplementation(() => ({
       invoke: mockInvoke
     }));
 
@@ -238,7 +238,7 @@ describe('OpenAIProvider', () => {
 
   test('generateResponseWithAttachments accepts all valid image formats', async () => {
     const mockInvoke = jest.fn().mockResolvedValue({ content: 'Mocked response with attachments' });
-    (ChatOpenAI as jest.Mock).mockImplementation(() => ({
+    (ChatOpenAI as unknown as jest.Mock).mockImplementation(() => ({
       invoke: mockInvoke
     }));
 
@@ -618,7 +618,7 @@ describe('OpenAIProvider', () => {
 
   test('generateResponseWithAttachments with non-reasoning model uses default maxTokens', async () => {
     const mockInvoke = jest.fn().mockResolvedValue({ content: 'Standard model response' });
-    (ChatOpenAI as jest.Mock).mockImplementation(() => ({
+    (ChatOpenAI as unknown as jest.Mock).mockImplementation(() => ({
       invoke: mockInvoke
     }));
 
@@ -648,7 +648,7 @@ describe('OpenAIProvider', () => {
 
   test('generateResponseWithAttachments with o1 model uses reasoning options', async () => {
     const mockInvoke = jest.fn().mockResolvedValue({ content: 'O1 model response' });
-    (ChatOpenAI as jest.Mock).mockImplementation(() => ({
+    (ChatOpenAI as unknown as jest.Mock).mockImplementation(() => ({
       invoke: mockInvoke
     }));
 
@@ -679,7 +679,7 @@ describe('OpenAIProvider', () => {
 
   test('generateResponseWithAttachments without options works correctly', async () => {
     const mockInvoke = jest.fn().mockResolvedValue({ content: 'Response without options' });
-    (ChatOpenAI as jest.Mock).mockImplementation(() => ({
+    (ChatOpenAI as unknown as jest.Mock).mockImplementation(() => ({
       invoke: mockInvoke
     }));
 

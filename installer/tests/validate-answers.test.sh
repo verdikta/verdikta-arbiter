@@ -33,6 +33,13 @@ expect 65 install "$PK" "$RPC" "$WS" VA_ORACLE_FEE_ETH=abc
 expect 0  install "$PK" "$RPC" "$WS" VA_ORACLE_FEE_ETH=0.00002
 expect 65 install "$PK" "$RPC" "$WS" VA_CHAINLINK_EMAIL=notanemail
 expect 0  upgrade                                        # upgrade needs nothing
+expect 0  upgrade VA_MODEL_UPDATES=n
+expect 65 upgrade VA_MODEL_UPDATES=y
+expect 65 upgrade VA_MODEL_UPDATES=maybe
+expect 65 upgrade VA_MODEL_UPDATES=y VA_MODEL_CAP_USD=0.0000001 VA_MODEL_DAILY_USD=10 VA_MODEL_PROBE_USD=1
+expect 65 upgrade VA_MODEL_UPDATES=y VA_MODEL_CAP_USD=0.4 VA_MODEL_DAILY_USD=10 VA_MODEL_PROBE_USD=0
+expect 0  upgrade VA_MODEL_UPDATES=y VA_MODEL_CAP_USD=0.4 VA_MODEL_DAILY_USD=10 VA_MODEL_PROBE_USD=0.05
+expect 0  install "$PK" "$RPC" "$WS" VA_MODEL_UPDATES=y VA_MODEL_CAP_USD=1 VA_MODEL_DAILY_USD=10 VA_MODEL_PROBE_USD=2
 expect 65 upgrade VA_UPGRADE_REVIEW_API_KEYS=y
 expect 65 upgrade VA_UPGRADE_UPDATE_JUSTIFIER=y
 expect 0  upgrade VA_UPGRADE_UPDATE_JUSTIFIER=y "VA_JUSTIFIER_MODEL=OpenAI:gpt-5-nano"

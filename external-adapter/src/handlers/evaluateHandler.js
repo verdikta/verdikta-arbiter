@@ -152,6 +152,9 @@ const evaluate = async (request) => {
       throw requestError('Commit/reveal requires a job ID and bytes32 aggregation ID', 400);
     }
     const scope = { jobId: id, aggId, operator: OPERATOR_ADDRESS.toLowerCase() };
+    // Only the authenticated bridge context can establish assignment.
+    // Never copy a class claim from a user-controlled query archive.
+    const assignment = () => require('../services/modelAssignment').modelAssignment(scope, modeString, data.cid);
     runTag = `[EA ${id} agg=${aggId} mode=${modeString}]`;
     setRunTag(runTag); // fetch-cache log lines made by library code carry this job's tag
     if (devTrustActive(getCodeReviewConfig())) {
@@ -227,6 +230,7 @@ const evaluate = async (request) => {
       
       // Construct query object
       const queryObject = {
+        ...await assignment(),
         prompt: parsedManifest.prompt,
         models: parsedManifest.models,
         iterations: parsedManifest.iterations,
@@ -419,6 +423,7 @@ const evaluate = async (request) => {
 
         // Create final query object
         const queryObject = {
+          ...await assignment(),
           prompt: combinedQueryData.prompt,
           models: primaryManifest.models,
           iterations: primaryManifest.iterations,

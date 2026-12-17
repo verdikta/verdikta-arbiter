@@ -251,4 +251,12 @@ echo -e "${GREEN}Verdikta Arbiter startup completed.${NC}"
 echo -e "Access your services at:"
 echo -e "  - AI Node:          http://localhost:3000"
 echo -e "  - External Adapter: http://localhost:8080"
-echo -e "  - Chainlink Node:   http://localhost:6688" 
+echo -e "  - Chainlink Node:   http://localhost:6688"
+
+# A deferred start must verify the policy too. A reporting failure is
+# advisory here, so a healthy service is never taken down by its publisher.
+if [ -f "$INSTALL_DIR/model-policy/profile.json" ] && [ -f "$INSTALL_DIR/model-policy/verify-pending" ]; then
+    if ! node "$ADAPTER_DIR/scripts/model-releases/operator.js" finish; then
+        echo "Model readiness incomplete. Check the publisher and policy. Scheduled checks will retry." >&2
+    fi
+fi

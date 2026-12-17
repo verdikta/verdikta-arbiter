@@ -360,6 +360,11 @@ class AIClient {
           // Log error data if present (redundant logging removed as it's logged above)
           // if (error.response?.data) { ... }
 
+          // A timeout may already have incurred the full managed charge.
+          if (query.arbiterAssignment && query.arbiterAssignment.managed !== false) {
+            reject(error);
+            return;
+          }
           // Retry for non-provider errors
           if (operation.retry(error)) {
             return;

@@ -3087,6 +3087,15 @@ UPGRADE_IN_PROGRESS=0
 # service check just because the user hasn't restarted yet.
 SERVICES_STARTED_FOR_DOCTOR=0
 
+# Configure model releases before the normal service start. An optional
+# setup failure must never prevent a restart or trip the upgrade ERR trap.
+MODEL_SETUP_FAILED=0
+source "$INSTALLER_DIR/lib/model-releases.sh"
+configure_model_releases "$TARGET_DIR" || MODEL_SETUP_FAILED=1
+if [ "$MODEL_SETUP_FAILED" = 1 ]; then
+    echo "Model setup incomplete. Continuing with the normal service startup." >&2
+fi
+
 # Ask if user wants to restart the arbiter
 if [ $ARBITER_WAS_RUNNING -eq 1 ]; then
     if ask_yes_no "Do you want to restart the arbiter now?" "y" VA_RESTART_SERVICES; then
@@ -3475,6 +3484,10 @@ echo "Thank you for using Verdikta Arbiter Node!"
 # stopped part way (and the sandbox, and provider keys .env.local did not take): the
 # upgrade itself is done, so exit 3, as below, with the reason near the last line.
 JOB_FOLLOWUP_FAILED=0
+if [ "${MODEL_SETUP_FAILED:-0}" = 1 ] || { [ "${SERVICES_STARTED_FOR_DOCTOR:-0}" = 1 ] && [ -f "$TARGET_DIR/model-policy/verify-pending" ]; }; then
+    echo "Model readiness is incomplete. Review the message above and retry setup." >&2
+    JOB_FOLLOWUP_FAILED=1
+fi
 if [ -n "${JOB_REGEN_FAILED:-}" ]; then
     echo -e "${RED}JOB REGENERATION FAILED: ${JOB_REGEN_FAILED}${NC}"
     JOB_FOLLOWUP_FAILED=1

@@ -71,6 +71,22 @@ describe('aiClient.evaluate payload', () => {
     expect(mockPost).not.toHaveBeenCalled();
   });
 
+  test('preserves retries for unmanaged assignments only', async () => {
+    const original = aiClient.retryOptions;
+    aiClient.retryOptions = { retries: 1, minTimeout: 1, maxTimeout: 1 };
+    const evaluate = managed => aiClient.evaluate({
+      prompt: 'test', models: [], outcomes: ['Y', 'N'], arbiterAssignment: { managed }
+    }, dir);
+    try {
+      mockPost.mockRejectedValueOnce(new Error('transient'));
+      await expect(evaluate(true)).rejects.toThrow('transient');
+      expect(mockPost).toHaveBeenCalledTimes(1);
+      mockPost.mockRejectedValueOnce(new Error('transient'));
+      await evaluate(false);
+      expect(mockPost).toHaveBeenCalledTimes(3);
+    } finally { aiClient.retryOptions = original; }
+  });
+
   test('missing AI credential fails before making a request', async () => {
     const token = process.env.AI_NODE_API_TOKEN;
     try {
