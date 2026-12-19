@@ -5,7 +5,7 @@
 
 const { ethers } = require('ethers');
 const {
-  V1_ABI, V2_ABI, PHASE, ROUND_TAIL_SECONDS,
+  V1_ABI, V2_ABI, PHASE, ROUND_TAIL_SECONDS, MAX_STEP_SENDS,
   resolveProtocol, resolveAggregatorAddress, checkJury, dueStep, failedReason, revertReason, abiFor, assertSpeaks, createClient,
 } = require('../aggregator');
 const { readRevealsV2 } = require('../reveals');
@@ -164,18 +164,26 @@ describe('the step a round\'s state makes due', () => {
   });
 });
 
-/** A v2 aggregator that answers what `chain` holds, and records what it was sent. */
+/**
+ * A v2 aggregator that answers what `chain` holds, and records what it was sent. A step's
+ * transaction ends as ethers ends it: `wait` resolves with a receipt, or throws CALL_EXCEPTION for a
+ * mined revert (chain.mined = 'revert'), or throws TIMEOUT when it was never seen (chain.mined = 'lost').
+ */
 function fakeV2(chain) {
   const sent = [];
   const step = (name) => {
     const fn = async (aggId, overrides) => {
+      if (chain.broadcastFails) throw Object.assign(new Error('nonce too low'), { shortMessage: chain.broadcastFails });
       sent.push({ name, aggId, overrides });
       const hash = `0x${String(sent.length).padStart(64, '0')}`;
       return {
         hash,
-        wait: async () => {
+        wait: async (confirms, timeout) => {
+          chain.waited = [confirms, timeout];
           if (chain.onMined) chain.onMined(name);
-          return { status: chain.minedStatus === undefined ? 1 : chain.minedStatus, gasUsed: 1234n };
+          if (chain.mined === 'revert') throw Object.assign(new Error('transaction execution reverted'), { code: 'CALL_EXCEPTION', shortMessage: 'transaction execution reverted' });
+          if (chain.mined === 'lost') throw Object.assign(new Error('wait for transaction timeout'), { code: 'TIMEOUT', shortMessage: 'wait for transaction timeout' });
+          return { status: 1, gasUsed: 1234n };
         },
       };
     };
@@ -186,7 +194,11 @@ function fakeV2(chain) {
     return fn;
   };
   const contract = {
-    getRoundInfo: async () => ({ ...chain.info }),
+    getRoundInfo: async (_aggId, overrides) => {
+      chain.readAt = overrides;
+      if (chain.readFails) throw new Error(chain.readFails);
+      return { ...chain.info };
+    },
     getEvaluation: async () => chain.evaluation || [[], '', false],
     maxTotalFee: async (...args) => { chain.feeArgs = args; return chain.required; },
     ethOwed: async () => chain.credit,
@@ -239,6 +251,13 @@ describe('the v2 client: L4 drives its own round', () => {
     expect(sent).toHaveLength(1);
   });
 
+  it('reads the round and the clock as of one block', async () => {
+    const chain = { info: info(), block: 101, now: 1000, log: [] };
+    const { client } = fakeV2(chain);
+    await client.poll(AGG);
+    expect(chain.readAt).toEqual({ blockTag: 101 });
+  });
+
   it('a step the node refuses to estimate is not sent, and is said once', async () => {
     const chain = { info: info(), block: 102, now: 1000, estimateReverts: 'TooEarly', log: [] };
     const { client, sent } = fakeV2(chain);
@@ -249,20 +268,77 @@ describe('the v2 client: L4 drives its own round', () => {
     expect(client.stepsOf(AGG)).toEqual([]);
   });
 
-  it('a step that reverts on-chain because someone else sent it first is no failure', async () => {
-    const chain = { info: info(), block: 102, now: 1000, minedStatus: 0, log: [] };
+  it('a transaction the node refuses does not end the poll: the step is sent at the next one', async () => {
+    const chain = { info: info(), block: 102, now: 1000, broadcastFails: 'nonce too low', log: [] };
+    const { client, sent } = fakeV2(chain);
+    await expect(client.poll(AGG)).resolves.toMatchObject({ status: 'pending' });
+    expect(sent).toEqual([]);
+    expect(chain.log).toEqual(['drawJury not sent yet: nonce too low']);
+    chain.broadcastFails = null;
     chain.onMined = () => { chain.info = info({ phase: PHASE.COMMIT, deadline: 1903n, windowEnd: 1158n }); };
-    const { client } = fakeV2(chain);
     await client.poll(AGG);
-    expect(client.stepsOf(AGG)).toMatchObject([{ name: 'drawJury', ok: true, detail: expect.stringMatching(/someone else sent it first/) }]);
+    expect(sent.map((tx) => tx.name)).toEqual(['drawJury']);
+    expect(client.stepsOf(AGG)).toMatchObject([{ name: 'drawJury', ok: true }]);
   });
 
-  it('a step that reverts on-chain and is still due is a failed step', async () => {
-    const chain = { info: info(), block: 102, now: 1000, minedStatus: 0, log: [] };
-    const { client } = fakeV2(chain);
+  it('a confirmed step is not sent again while a node behind still shows the old phase', async () => {
+    const chain = { info: info(), block: 102, now: 1000, log: [] };
+    const { client, sent } = fakeV2(chain);
+    for (let i = 0; i < 5; i += 1) await client.poll(AGG);   // the round still reads as DRAW: a stale node
+    expect(sent.map((tx) => tx.name)).toEqual(['drawJury']);
+    expect(chain.waited).toEqual([1, 120000]);
+    expect(chain.log.filter((line) => /waiting for the node to show it/.test(line))).toHaveLength(1);
+    expect(client.stepsOf(AGG)).toMatchObject([{ name: 'drawJury', ok: true }]);
+  });
+
+  it('a step that reverts on-chain because someone else sent it first is no failure', async () => {
+    const chain = { info: info(), block: 102, now: 1000, mined: 'revert', log: [] };
+    chain.onMined = () => { chain.info = info({ phase: PHASE.COMMIT, deadline: 1903n, windowEnd: 1158n }); };
+    const { client, sent } = fakeV2(chain);
     await client.poll(AGG);
-    expect(client.stepsOf(AGG)).toMatchObject([{ name: 'drawJury', ok: false }]);
-    expect(chain.log[0]).toMatch(/drawJury FAILED/);
+    await client.poll(AGG);
+    expect(sent).toHaveLength(1);
+    expect(client.stepsOf(AGG)).toMatchObject([{ name: 'drawJury', ok: true, detail: expect.stringMatching(/reverted on-chain.*the round moved on without it/) }]);
+  });
+
+  it('losing that race is no failure even when the node read next is a block behind', async () => {
+    const chain = { info: info({ phase: PHASE.CLOSING, deadline: 1900n, windowEnd: 1155n, commits: 6n, closeBlock: 300n }), block: 302, now: 1200, mined: 'revert', log: [] };
+    const { client } = fakeV2(chain);
+    await client.poll(AGG);                                  // promote reverts; the re-read still shows CLOSING
+    expect(client.stepsOf(AGG)).toMatchObject([{ name: 'promote', ok: false }]);
+    chain.info = info({ phase: PHASE.REVEAL, deadline: 1900n, windowEnd: 1155n, commits: 6n, closeBlock: 300n });
+    chain.estimateReverts = 'WrongPhase';
+    await client.poll(AGG);                                  // the node caught up: someone else promoted
+    expect(client.stepsOf(AGG)).toMatchObject([{ name: 'promote', ok: true }]);
+  });
+
+  it(`a step that keeps reverting while still due is a failed step, and is sent ${MAX_STEP_SENDS} times at most`, async () => {
+    const chain = { info: info(), block: 102, now: 1000, mined: 'revert', log: [] };
+    const { client, sent } = fakeV2(chain);
+    for (let i = 0; i < 25; i += 1) await client.poll(AGG);
+    expect(sent).toHaveLength(MAX_STEP_SENDS);
+    expect(client.stepsOf(AGG)).toHaveLength(MAX_STEP_SENDS);
+    expect(client.stepsOf(AGG).every((step) => step.name === 'drawJury' && step.ok === false)).toBe(true);
+    expect(chain.log.filter((line) => /not sent again/.test(line))).toEqual([`drawJury was sent ${MAX_STEP_SENDS} times without being confirmed: not sent again`]);
+  });
+
+  it('a step that was never seen mined is unconfirmed, not "reverted", and the poll goes on', async () => {
+    const chain = { info: info(), block: 102, now: 1000, mined: 'lost', log: [] };
+    const { client } = fakeV2(chain);
+    await expect(client.poll(AGG)).resolves.toMatchObject({ status: 'pending' });
+    const [step] = client.stepsOf(AGG);
+    expect(step).toMatchObject({ name: 'drawJury', ok: false });
+    expect(step.detail).toMatch(/not confirmed \(wait for transaction timeout\)/);
+    expect(step.detail).not.toMatch(/reverted/);
+  });
+
+  it('a read that fails is the poll\'s to throw: the caller decides, and the round stays on the list', async () => {
+    const chain = { info: info(), block: 102, now: 1000, readFails: 'header not found', log: [] };
+    const { client, sent } = fakeV2(chain);
+    await expect(client.poll(AGG)).rejects.toThrow('header not found');
+    expect(sent).toEqual([]);
+    expect(await client.unsettled()).toEqual([{ aggId: AGG, phase: null, deadline: null }]);
+    expect(chain.log.join('\n')).toMatch(/could not be read \(header not found\): check it with cast call/);
   });
 
   it('closes the commit phase after T+ with M commits, then promotes from C+2', async () => {
@@ -306,19 +382,34 @@ describe('the v2 client: L4 drives its own round', () => {
     expect(client.nextPollMs({ phase: PHASE.CLOSING }, 20000)).toBe(3000);
     expect(client.nextPollMs({ phase: PHASE.COMMIT }, 20000)).toBe(20000);
     expect(client.nextPollMs({ phase: PHASE.DRAW }, 1)).toBe(1);
-    expect(client.nextPollMs(null, 20000)).toBe(20000);
+    // after a read that failed nobody knows where the round is: look again soon
+    expect(client.nextPollMs(null, 20000)).toBe(3000);
     expect(client.roundTimeoutMs()).toBe((900 + ROUND_TAIL_SECONDS + 90) * 1000);
   });
 
-  it('names the rounds it left unsettled, and sends nothing for them', async () => {
+  it('a control round after a watch gets a whole round, however short the watch', () => {
+    const { client } = fakeV2({ log: [] });
+    expect(client.controlTimeoutMs(240000)).toBe(client.roundTimeoutMs());
+    expect(client.controlTimeoutMs(2000000)).toBe(2000000);
+  });
+
+  it('names the rounds it left open, with the command for each, and sends nothing for them', async () => {
     const chain = { info: info({ phase: PHASE.FINAL, deadline: 1900n }), block: 400, now: 5000, evaluation: [[1n], 'QmA', true], log: [] };
     const { client, sent } = fakeV2(chain);
     await client.poll(AGG);
-    expect(await client.unsettled()).toEqual([{ aggId: AGG, deadline: 1900, phase: PHASE.FINAL }]);
+    expect(await client.unsettled()).toEqual([{ aggId: AGG, phase: PHASE.FINAL, deadline: 1900 }]);
     expect(chain.log.join('\n')).toMatch(/cast send 0x6EC2C84b0625Ca4CA67516A323F6e23f3a8C2033 'settle\(bytes32\)'/);
     expect(sent).toEqual([]);
     chain.info = info({ phase: PHASE.SETTLED, deadline: 1900n });
     expect(await client.unsettled()).toEqual([]);
+  });
+
+  it('a round L4 could not draw is named too: its prepay is still escrowed', async () => {
+    const chain = { info: info(), block: 102, now: 1000, estimateReverts: 'TooEarly', log: [] };
+    const { client } = fakeV2(chain);
+    await client.poll(AGG);
+    expect(await client.unsettled()).toEqual([{ aggId: AGG, phase: PHASE.DRAW, deadline: 0 }]);
+    expect(chain.log.join('\n')).toMatch(/was not drawn: its prepay stays escrowed.*cast send 0x6EC2C84b0625Ca4CA67516A323F6e23f3a8C2033 'drawJury\(bytes32\)'/);
   });
 });
 
@@ -338,6 +429,7 @@ describe('the v1 client asks what L4 always asked', () => {
     expect(reads).toEqual([['maxTotalFee', '150000000000000'], ['getEvaluation'], ['isFailed']]);
     expect(client.nextPollMs(null, 20000)).toBe(20000);
     expect(client.roundTimeoutMs()).toBe(900000);
+    expect(client.controlTimeoutMs(240000)).toBe(240000);
     expect(client.stepsOf).toBeUndefined();
     expect(await client.unsettled()).toEqual([]);
   });

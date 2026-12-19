@@ -9,9 +9,9 @@ name: E2E
 #   RPC_URL                 Base Sepolia RPC endpoint (L4).
 #   E2E_WALLET_PRIVATE_KEY  Dedicated, funded *testnet* wallet key (L4). NEVER a
 #                           mainnet key. Keep in the "e2e" Environment.
-#   AGGREGATOR_ADDRESS      (optional) overrides the default aggregator (L4). It names one
-#                           protocol's aggregator: a run of the other protocol is refused before
-#                           anything is sent; name that one with the dispatch's aggregator input.
+#   AGGREGATOR_ADDRESS      (optional) overrides the default v1 aggregator (L4). It predates v2
+#                           and only a v1 run reads it: a v2 run takes the dispatch's aggregator
+#                           input, then config.l4.aggregatorAddresses.v2.
 #
 # NOTE: GitHub does not expose secrets to workflows triggered by pull_request
 # from forks. The secret-dependent jobs below are gated to same-repo events.
@@ -60,7 +60,7 @@ on:
         type: string
         default: ''
       aggregator:
-        description: 'L4: the aggregator address (blank = the AGGREGATOR_ADDRESS secret, then config.l4.aggregatorAddresses for the protocol). It must speak the protocol.'
+        description: 'L4: the aggregator address (blank = config.l4.aggregatorAddresses for the protocol; a v1 run reads the AGGREGATOR_ADDRESS secret first). It must speak the protocol, or nothing is sent.'
         type: string
         default: ''
       l4_listing_requests:

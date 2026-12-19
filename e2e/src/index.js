@@ -136,7 +136,7 @@ program
   .option('--scenarios <file>', 'path to a scenarios JSON file')
   .option('--assert-winner', 'also assert the winning outcome index (needs expectedWinnerIndex)')
   .option('--protocol <v1|v2>', 'the aggregator protocol (default: L4_PROTOCOL env, then config.l4.protocol). v2 is the dispatcher beacon branch: L4 sends drawJury / closeCommits / promote itself')
-  .option('--aggregator <address>', 'the aggregator (default: L4_AGGREGATOR_ADDRESS env, then AGGREGATOR_ADDRESS env, then config.l4.aggregatorAddresses[protocol]); it must answer the protocol\'s interface or nothing is sent')
+  .option('--aggregator <address>', 'the aggregator (default: L4_AGGREGATOR_ADDRESS env, then on a v1 run AGGREGATOR_ADDRESS env, then config.l4.aggregatorAddresses[protocol]); it must answer the protocol\'s interface or nothing is sent')
   .option('--class-id <id>', 'requested class (default: L4_CLASS_ID env, then config.l4.classId; the testnet canary class is 5555, and a claim scenario runs on nothing else)')
   .option('--expect-common <version>', 'fail unless every revealing arbiter reports this @verdikta/common version (default: L4_EXPECT_COMMON env)')
   .option('--expect-release <commit>', 'fail unless every revealing arbiter reports this release commit, prefix match (default: L4_EXPECT_RELEASE env)')

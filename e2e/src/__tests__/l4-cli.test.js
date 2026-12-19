@@ -19,6 +19,8 @@ const { startLocalIpfs } = require('../l2/claim/local-ipfs');
 const F = require('../l2/claim/fixtures');
 const repo = require('../../../code-runner/test/docker/forgeFixture');
 const { startStubChain } = require('../../test/helpers/stub-chain');
+const { startStubChainV2 } = require('../../test/helpers/stub-chain-v2');
+const { V2_ABI } = require('../l4/aggregator');
 
 jest.setTimeout(120000);
 
@@ -161,6 +163,17 @@ async function startChain({ chainId, revertOnEstimate, estimatesBeforeRevert, re
     chainId,
     revertOnEstimate,
     estimatesBeforeRevert,
+    answer: await prepareAnswers([...everyRequest(), ...NIGHTLY.cids, [INCOMPLETE_JURY_CID], ...requests], { reporting, aiNode, change })
+  });
+  return chain;
+}
+
+/** The same answers on a v2 aggregator (test/helpers/stub-chain-v2.js): L4 has to draw and promote to get them. */
+async function startChainV2({ credit, revertOnEstimate, requests = [], reporting, aiNode, change } = {}) {
+  chain = await startStubChainV2({
+    abi: V2_ABI,
+    credit,
+    revertOnEstimate,
     answer: await prepareAnswers([...everyRequest(), ...NIGHTLY.cids, [INCOMPLETE_JURY_CID], ...requests], { reporting, aiNode, change })
   });
   return chain;
@@ -1117,6 +1130,130 @@ describe('the protocol and the aggregator a run names', () => {
     expect(yml).toContain('L4_AGGREGATOR_ADDRESS: ${{ inputs.aggregator }}');
     expect(yml).toMatch(/\n {6}protocol:\n {8}description: [^\n]*\n {8}type: string\n {8}default: ''\n/);
     expect(yml).toMatch(/\n {6}aggregator:\n {8}description: [^\n]*\n {8}type: string\n {8}default: ''\n/);
+  });
+});
+
+describe('v2 through the CLI: L4 moves its own rounds (a v2 stub; the real contracts are l4-v2-fork.test.js)', () => {
+  const nightly = { L4_CLASS_ID: '', L4_EXPECT_COMMON: '', L4_EXPECT_RELEASE: '', L4_SCENARIO: '' };
+  const v2 = () => ({ L4_PROTOCOL: 'v2', L4_AGGREGATOR_ADDRESS: chain.aggregator });
+  const report = () => path.join(dir, 'report.json');
+  const run = async (args, env = {}) => {
+    const r = await l4([...args, '--report', report()], { ...v2(), ...env });
+    const json = fs.existsSync(report()) ? JSON.parse(fs.readFileSync(report(), 'utf8')) : null;
+    return { ...r, json, checks: json ? json.cases.flatMap((c) => c.checks) : [] };
+  };
+  const named = (checks, name) => checks.filter((c) => c.name === name);
+  const claimRun = (ids, extra = []) => run(['--scenario', ids, '--class-id', '5555', ...versions, '--scenarios', scenariosFile, ...extra]);
+
+  it('the nightly\'s request on v2: ten arguments with the config\'s jury, then one draw and one promotion', async () => {
+    await startChainV2();
+    const r = await run([], nightly);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain(`protocol=v2 aggregator=${chain.aggregator}`);
+    expect(chain.sent).toHaveLength(1);
+    expect(chain.sent[0]).toMatchObject({
+      cids: NIGHTLY.cids[0], addendum: '', alpha: 500n, maxFee: 150000000000000n, minFee: 0n, estimatedBaseCost: 8000000000n,
+      maxFeeScaling: 5n, requestedClass: 128, withBeacons: false, jury: { K: 6, M: 5, N: 4, P: 3, timeout: 900 },
+      value: 2700000000000000n
+    });
+    expect(chain.sent[0].to.toLowerCase()).toBe(chain.aggregator.toLowerCase());
+    expect(chain.steps.map((s) => [s.name, s.aggId, s.ok, s.value])).toEqual([
+      ['drawJury', chain.sent[0].aggId, true, 0n], ['promote', chain.sent[0].aggId, true, 0n]
+    ]);
+    expect(chain.steps.every((s) => s.to.toLowerCase() === chain.aggregator.toLowerCase())).toBe(true);
+    expect(named(r.checks, 'round.drawJury')).toMatchObject([{ ok: true }]);
+    expect(named(r.checks, 'round.promote')).toMatchObject([{ ok: true }]);
+    expect(named(r.checks, 'evaluation.fulfilled')).toMatchObject([{ ok: true }]);
+    // the round is final and not settled: named with the command, and nothing is sent for it
+    expect(r.out).toMatch(/is final, to settle after .*cast send 0x00000000000000000000000000000000000a6b02 'settle\(bytes32\)'/);
+  });
+
+  it('the wallet\'s credit in the aggregator pays first: the value is what is left', async () => {
+    await startChainV2({ credit: 1000000000000000n });
+    const r = await run([], nightly);
+    expect(r.code).toBe(0);
+    expect(chain.sent[0].value).toBe(1700000000000000n);
+    expect(r.out).toContain('value=0.0017 ETH; required=0.0027 ETH, credit=0.001 ETH');
+  });
+
+  it('a refused read does not end a text round on v2: the round is still drawn and promoted', async () => {
+    await startChainV2();
+    chain.failReads.set('getRoundInfo', 2);
+    const r = await run([], nightly);
+    expect(r.code).toBe(0);
+    expect(r.out).toMatch(/a read failed/);
+    expect(chain.steps.map((s) => s.name)).toEqual(['drawJury', 'promote']);
+  });
+
+  it('a request the aggregator would refuse is not sent on a guess, also for a text round', async () => {
+    await startChainV2({ revertOnEstimate: true });
+    const r = await run([], nightly);
+    expect(r.code).toBe(1);
+    expect(r.out).toMatch(/gas estimation failed \([^)]+\): the request was not sent/);
+    expect(chain.sent).toEqual([]);
+    expect(chain.steps).toEqual([]);
+    expect(chain.calls).not.toContain('eth_sendRawTransaction');
+  });
+
+  it('claims: every counted reveal is read from RevealReceived and held to its upload', async () => {
+    await startChainV2();
+    const r = await claimRun(ALL_CLAIMS);
+    expect(r.code).toBe(0);
+    expect(chain.sent.map((tx) => tx.requestedClass)).toEqual([5555, 5555, 5555]);
+    expect(chain.steps.map((s) => s.name)).toEqual(['drawJury', 'promote', 'drawJury', 'promote', 'drawJury', 'promote']);
+    for (const name of ['claim.revealsRead', 'claim.revealsComplete', 'claim.clusterInReveals', 'claim.revealMatchesUpload']) {
+      expect(named(r.checks, name).map((c) => c.ok)).toEqual([true, true, true]);
+    }
+    expect(chain.reads).toEqual(expect.arrayContaining(['getJury', 'getSlot']));
+    expect(r.out).toMatch(/jury K=6 M=5 N=4 P=3, timeout 900 s from the draw/);
+  });
+
+  it('a round nobody may commit to: the jury is drawn first, and the control gets a whole round', async () => {
+    await startChainV2();
+    const r = await claimRun('incomplete-jury');
+    expect(r.code).toBe(0);
+    expect(named(r.checks, 'round.juryDrawn')).toMatchObject([{ ok: true }]);
+    expect(named(r.checks, 'round.noCommit')).toMatchObject([{ ok: true }]);
+    expect(named(r.checks, 'control.canonical-vuln.evaluation.fulfilled')).toMatchObject([{ ok: true }]);
+    // the watched round was drawn and never promoted; the control was drawn and promoted
+    expect(chain.steps.map((s) => [s.name, s.aggId])).toEqual([
+      ['drawJury', chain.sent[0].aggId], ['drawJury', chain.sent[1].aggId], ['promote', chain.sent[1].aggId]
+    ]);
+    expect(r.out).toMatch(/left unsettled\. After the round's deadline anyone may settle it/);
+  });
+
+  it('no commit from a jury nobody could draw proves nothing: the case fails', async () => {
+    await startChainV2({ change: { incompleteJury: () => ({ abstain: { abstain: true, noJury: true } }) } });
+    const r = await claimRun('incomplete-jury');
+    expect(r.code).toBe(1);
+    expect(named(r.checks, 'round.juryDrawn')).toMatchObject([{ ok: false, detail: expect.stringMatching(/no jury was drawn/) }]);
+    expect(named(r.checks, 'round.noCommit')).toMatchObject([{ ok: true }]);
+  });
+
+  it('a claim abstention with its controls, and a commit that must not come', async () => {
+    await startChainV2();
+    const quiet = await claimRun('claim-l4-registry-failure');
+    expect(quiet.code).toBe(0);
+    expect(named(quiet.checks, 'claim.juryDrawn')).toMatchObject([{ ok: true }]);
+    expect(quiet.checks.filter((c) => /^control\..*\.evaluation\.fulfilled$/.test(c.name)).map((c) => c.ok)).toEqual([true, true]);
+    await chain.close();
+
+    await startChainV2({ change: { registryFailure: () => ({ abstain: { abstain: true, commitReceived: 2 } }) } });
+    const committed = await claimRun('claim-l4-registry-failure');
+    expect(committed.code).toBe(1);
+    expect(named(committed.checks, 'claim.noCommit')).toMatchObject([{ ok: false, detail: '2 commit(s)' }]);
+  });
+
+  it('a dispute is two rounds of one run, each drawn and promoted', async () => {
+    await startChainV2();
+    const r = await claimRun('claim-l4-dispute');
+    expect(r.code).toBe(0);
+    expect(chain.sent).toHaveLength(2);
+    expect(chain.steps.map((s) => [s.name, s.aggId])).toEqual([
+      ['drawJury', chain.sent[0].aggId], ['promote', chain.sent[0].aggId], ['drawJury', chain.sent[1].aggId], ['promote', chain.sent[1].aggId]
+    ]);
+    expect(r.json.cases[0].metrics.rounds).toHaveLength(2);
+    expect(named(r.checks, 'dispute.round.drawJury')).toMatchObject([{ ok: true }]);
   });
 });
 

@@ -182,14 +182,27 @@ branch; `--protocol`, then `L4_PROTOCOL` (the dispatch's `protocol` input), over
 | Reveals | `NewOracleResponseRecorded` | `RevealReceived`, the counted ones (a late reveal is scored and not in the result), the slot's operator from `getSlot` |
 | A round with no result | `isFailed` | `isFailed` only once settled, so also a round in phases 3 to 5 past its own deadline |
 | Longest wait | `config.l4.timeoutMs` | the jury's timeout + 150 s + 90 s, when that is longer |
-| Left open | not finalized (`finalizeEvaluationTimeout` is printed) | not settled (`settle` is printed; the next request settles due rounds anyway) |
+| A control round after a watch | as long as the watch (`watchSeconds`) | a whole round: one silent seat keeps the commit phase open until T+ (155 s), which a 240 s watch can be too short for |
+| Left open | not finalized (`finalizeEvaluationTimeout` is printed) | not settled (`settle` is printed; the next request settles due rounds anyway), or not drawn (`drawJury` is printed) |
 
 **On v2 nothing happens until someone sends the next step**, and nobody else is bound to. L4 reads
-the round at each poll and sends the one step that is due, estimating first: a step someone else
-already sent, or one the answering node thinks is early, costs nothing and is tried again. Each step
-L4 sent is a check of the case (`round.drawJury`, `round.closeCommits`, `round.promote`). While a
-step is seconds away L4 polls every 3 s, so the requester's 30 s draw priority is kept. L4 never
-sends `settle`: it applies the round's outcomes to the arbiters' scores.
+the round at each poll (the round and the clock as of one block) and sends the one step that is due,
+estimating first: a step someone else already sent, or one the answering node thinks is early, costs
+nothing and is tried again. While a step is seconds away, or after a read that failed, L4 polls every
+3 s, so the requester's 30 s draw priority is kept. L4 never sends `settle`: it applies the round's
+outcomes to the arbiters' scores.
+
+- **A poll never gives a round up.** A read the node refuses, or a transaction it will not take, is a
+  poll that did nothing, for a text round too (on v1 a text round's failed read ends the case). An
+  abandoned v2 round would never be drawn or promoted, and its prepay would stay escrowed.
+- **A step is sent a bounded number of times.** Once confirmed, it is not sent again while a node
+  behind still shows the old phase. One that reverted or was never confirmed is sent at most three
+  times for a phase.
+- **Each step L4 sent is a check of the case** (`round.drawJury`, `round.closeCommits`,
+  `round.promote`). It holds when the transaction was confirmed, or when the round moved on all the
+  same: `promote` pays whoever calls it, so someone else's can get there first.
+- **Every round of the run that still needs someone is named at the end**, with its command: one
+  that was not drawn, one that is not settled, one that could not be read.
 
 **The aggregator must speak the protocol named.** `--aggregator`, then `L4_AGGREGATOR_ADDRESS` (the
 dispatch's `aggregator` input), then `config.l4.aggregatorAddresses[protocol]`. The repository
@@ -211,7 +224,10 @@ L4 against a local `anvil` fork of Base Sepolia, with the drawn jury's arbiters 
 impersonated on the fork). It is opt-in, since it needs Foundry and reads the fork's state from a
 public RPC: `L4_V2_FORK=1 npx jest src/__tests__/l4-v2-fork.test.js` (about two minutes).
 `src/l4/__tests__/aggregator.test.js` holds the client to fakes, and pins the selectors found in
-the deployed v2 bytecode.
+the deployed v2 bytecode. `src/__tests__/l4-cli.test.js` runs the CLI against a v2 stub
+(`test/helpers/stub-chain-v2.js`, a model of the round's phases written from the contract's source):
+a text round, claims, a watch with its controls, a dispute. The stub shows that L4 moves a round and
+reads it; only the fork test holds the ABI's return shapes to the real contract, and CI does not run it.
 
 The K, M, N, P = 6, 4, 3, 2 figures further down are v1's fixed configuration; in v2 the request
 carries its own jury.

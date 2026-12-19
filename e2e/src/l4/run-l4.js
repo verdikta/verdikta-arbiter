@@ -46,17 +46,19 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function pollEvaluation(client, aggId, { pollIntervalMs, timeoutMs, tolerateReadErrors = false }, onTick) {
   const deadline = Date.now() + timeoutMs;
   let readError = null;
+  // v2: the poll is what moves the round (it sends the step that is due, aggregator.js), so one
+  // refused read must not end it: an abandoned round is never drawn or promoted, and its prepay stays.
+  const tolerate = tolerateReadErrors || client.protocol === 'v2';
   while (Date.now() < deadline) {
     let state = null;
     try {
-      // v2: this also sends the step of the round that is due (aggregator.js)
       const read = await client.poll(aggId);
       if (read.status === 'fulfilled') return { status: 'fulfilled', scores: read.scores, justificationCID: read.justificationCID };
       if (read.status === 'failed') return { status: 'failed', detail: read.detail, scores: [], justificationCID: '' };
       state = read.state || null;
       readError = null;
     } catch (err) {
-      if (!tolerateReadErrors) throw err;
+      if (!tolerate) throw err;
       readError = err.shortMessage || err.message;
       console.log(chalk.yellow(`[l4]   a read failed: ${readError}`));
     }
@@ -297,7 +299,7 @@ async function abstainRound(ctx, scenario) {
   for (const control of scenario.controls) {
     const prefix = `control.${control.kind}`;
     try {
-      const { checks: seen, round } = await verdictRound(ctx, scenario, control, { kind: control.kind, timeoutMs: watchMs });
+      const { checks: seen, round } = await verdictRound(ctx, scenario, control, { kind: control.kind, timeoutMs: client.controlTimeoutMs(watchMs) });
       checks.push(...seen.map((check) => ({ ...check, name: `${prefix}.${check.name}` })));
       rounds.push(round);
     } catch (err) {
@@ -376,7 +378,9 @@ async function textRound(ctx, scenario, { strictEstimate = false, timeoutMs = nu
   } catch (err) {
     // A claim's request is not sent on a guess: a failed estimate here means selection
     // would revert (no job in the class at this fee), and a reverted request still pays gas.
-    if (strictEstimate || isCanaryOnly(scenario)) throw new Error(`gas estimation failed (${revertReason(err)}): the request was not sent`);
+    // v2: the request selects nobody, so its estimate fails only where the transaction would (a jury the
+    // aggregator refuses, too little payment, a paused aggregator): never sent on a guess either.
+    if (strictEstimate || isCanaryOnly(scenario) || client.protocol === 'v2') throw new Error(`gas estimation failed (${revertReason(err)}): the request was not sent`);
     console.log(chalk.yellow(`[l4] ${scenario.id}: gas estimation failed (${revertReason(err)}); using configured gasLimit=${l4.gasLimit}`));
   }
   const gasLimit = gasLimitFor(estimate, l4.gasLimit);
@@ -443,7 +447,7 @@ async function noCommitRound(ctx, scenario) {
   const control = scenario.controlRequest;
   const prefix = `control.${control.id}`;
   try {
-    const seen = await textRound(ctx, control, { strictEstimate: true, timeoutMs: watchMs });
+    const seen = await textRound(ctx, control, { strictEstimate: true, timeoutMs: client.controlTimeoutMs(watchMs) });
     checks.push(...seen.map((check) => ({ ...check, name: `${prefix}.${check.name}` })));
   } catch (err) {
     checks.push(A.assert(`${prefix}.started`, false, err.message));
@@ -472,7 +476,7 @@ function buildL4Config(cfg, scenarios, opts = {}) {
   });
   const privateKey = process.env.E2E_WALLET_PRIVATE_KEY;
   if (!rpcUrl) throw new Error('L4 requires an RPC URL (set RPC_URL or config.l4.rpcUrl).');
-  if (!aggregatorAddress) throw new Error(`L4 requires an aggregator address (set --aggregator, L4_AGGREGATOR_ADDRESS, AGGREGATOR_ADDRESS or config.l4.aggregatorAddresses.${protocol}).`);
+  if (!aggregatorAddress) throw new Error(`L4 requires an aggregator address (set --aggregator, L4_AGGREGATOR_ADDRESS${protocol === 'v1' ? ', AGGREGATOR_ADDRESS' : ''} or config.l4.aggregatorAddresses.${protocol}).`);
   if (!privateKey) throw new Error('L4 requires a funded test wallet (set E2E_WALLET_PRIVATE_KEY — use a dedicated testnet key).');
   return { ...l4, protocol, jury, classId, rpcUrl, aggregatorAddress, privateKey, faultSwitch };
 }
@@ -490,6 +494,10 @@ async function runL4(cfg, selected, opts) {
   const expect = { expectCommon: opts.expectCommon, expectRelease: opts.expectRelease };
 
   const provider = new ethers.JsonRpcProvider(l4.rpcUrl);
+  // v2: a round is three transactions of L4's (request, draw, promote), each waited for. ethers looks
+  // for a receipt every 4 s by default, which on Base's 200 ms blocks would add seconds to every round
+  // L4 times, and eat into the requester's 30 s draw priority.
+  if (l4.protocol === 'v2') provider.pollingInterval = 1000;
   const wallet = new ethers.Wallet(l4.privateKey, provider);
   const aggregator = new ethers.Contract(l4.aggregatorAddress, abiFor(l4.protocol), wallet);
   const client = createClient({

@@ -70,6 +70,11 @@ const ROUND_TAIL_SECONDS = 150;
 /** Polls while a step is due within seconds (the draw from B+2 or once the beacons are in, promote from C+2). */
 const STEP_POLL_MS = 3000;
 
+/** A step's transaction is waited for this long; after that it is unconfirmed, and the round is read again. */
+const STEP_WAIT_MS = 120000;
+/** The most transactions L4 sends for one step of one round: a step that keeps failing is not resent forever. */
+const MAX_STEP_SENDS = 3;
+
 /** Why a call reverted: the contract's own error name where the ABI knows it, else the node's words. */
 function revertReason(err) {
   const name = err && err.revert && err.revert.name;
@@ -174,6 +179,10 @@ function v1Client({ contract, provider, l4 }) {
     roundTimeoutMs() {
       return l4.timeoutMs;
     },
+    /** A control round after a watch: as long as the watch was. */
+    controlTimeoutMs(watchMs) {
+      return watchMs;
+    },
     async poll(aggId) {
       const [scores, justificationCID, exists] = await contract.getEvaluation(aggId);
       if (exists && scores.length > 0) return { status: 'fulfilled', scores, justificationCID };
@@ -231,16 +240,22 @@ function failedReason(s) {
  */
 function v2Client({ contract, provider, wallet, l4, log = () => {} }) {
   const jury = l4.jury;
-  const rounds = new Map();   // aggId -> { steps: [], drawn: boolean }
+  const rounds = new Map();   // aggId -> { steps, drawn, phase, sends, done }
 
   const roundOf = (aggId) => {
-    if (!rounds.has(aggId)) rounds.set(aggId, { steps: [], drawn: false });
+    if (!rounds.has(aggId)) rounds.set(aggId, { steps: [], drawn: false, phase: 0, sends: new Map(), done: new Set() });
     return rounds.get(aggId);
   };
 
+  /**
+   * The round and the clock, both as of one block: a deadline moves when a commit closes the window,
+   * so "past the deadline" from a round read at one block and a time read at the next could call a
+   * live round failed. A node that does not have that block yet fails the read, and the poll comes again.
+   */
   const readState = async (aggId) => {
-    const [info, block] = await Promise.all([contract.getRoundInfo(aggId), provider.getBlock('latest')]);
-    return {
+    const block = await provider.getBlock('latest');
+    const info = await contract.getRoundInfo(aggId, { blockTag: block.number });
+    const state = {
       phase: Number(info.phase),
       requestBlock: Number(info.requestBlock),
       closeBlock: Number(info.closeBlock),
@@ -250,46 +265,63 @@ function v2Client({ contract, provider, wallet, l4, log = () => {} }) {
       block: Number(block.number),
       now: Number(block.timestamp),
     };
+    const round = roundOf(aggId);
+    // a node behind the one read before must not take the round back
+    if (state.phase > round.phase) round.phase = state.phase;
+    if (state.deadline > 0) round.drawn = true;
+    return state;
+  };
+
+  const said = new Set();
+  const sayOnce = (aggId, line) => {
+    if (!said.has(`${aggId} ${line}`)) log(line);
+    said.add(`${aggId} ${line}`);
   };
 
   /**
    * One step, estimated first: a revert there (someone else sent it, or the node answering is a block
-   * behind the one that was read) costs nothing and is tried again at the next poll. A step that was
-   * mined and reverted is a failed step, unless the round has moved on all the same: then someone else's
-   * transaction got there first, and the round is as it should be.
+   * behind the one that was read) costs nothing and is tried again at the next poll. So is a
+   * transaction the node refuses. Nothing here throws: the poll that moves a round must come again.
+   *
+   * Bounded: a step that was confirmed is never sent again from the same phase (a node still showing
+   * the old phase is behind), and a step that reverted or was never confirmed is sent at most
+   * MAX_STEP_SENDS times for a phase. Whether a step that was not confirmed counts as a failure is
+   * decided when the checks are read (stepsOf): not if the round moved on, since then someone else's
+   * transaction, or a later one of L4's, did it.
    */
-  const notSent = new Set();
-  const send = async (aggId, name) => {
-    let estimate;
-    try {
-      estimate = await contract[name].estimateGas(aggId);
-    } catch (err) {
-      const line = `${name} not sent yet: ${revertReason(err)}`;
-      if (!notSent.has(`${aggId} ${line}`)) log(line);
-      notSent.add(`${aggId} ${line}`);
+  const send = async (aggId, name, phase) => {
+    const round = roundOf(aggId);
+    const key = `${name}@${phase}`;
+    if (round.done.has(key)) {
+      sayOnce(aggId, `${name} was sent and confirmed: waiting for the node to show it`);
       return null;
     }
-    const gasLimit = (estimate * 13n) / 10n;
-    const tx = await contract[name](aggId, { gasLimit });
-    let ok = false;
-    let detail = `tx=${tx.hash}`;
+    if ((round.sends.get(key) || 0) >= MAX_STEP_SENDS) {
+      sayOnce(aggId, `${name} was sent ${MAX_STEP_SENDS} times without being confirmed: not sent again`);
+      return null;
+    }
+    let tx;
     try {
-      const receipt = await tx.wait(1);
-      ok = receipt.status === 1;
-      detail += `, gasUsed=${receipt.gasUsed}`;
+      const estimate = await contract[name].estimateGas(aggId);
+      tx = await contract[name](aggId, { gasLimit: (estimate * 13n) / 10n });
     } catch (err) {
-      detail += `: ${revertReason(err)}`;
+      sayOnce(aggId, `${name} not sent yet: ${revertReason(err)}`);
+      return null;
     }
-    if (!ok) {
-      const after = await readState(aggId).catch(() => null);
-      if (after && dueStep(after, jury) !== name) {
-        ok = true;
-        detail += '; reverted, and the round had moved on: someone else sent it first';
-      }
+    round.sends.set(key, (round.sends.get(key) || 0) + 1);
+    const step = { name, phase, hash: tx.hash, confirmed: false, detail: `tx=${tx.hash}` };
+    round.steps.push(step);
+    try {
+      const receipt = await tx.wait(1, STEP_WAIT_MS);
+      step.confirmed = true;
+      step.detail += `, gasUsed=${receipt.gasUsed}`;
+      round.done.add(key);
+      log(`${name} sent (${step.detail})`);
+    } catch (err) {
+      // ethers throws CALL_EXCEPTION for a mined transaction that reverted; anything else was not seen mined
+      step.detail += err && err.code === 'CALL_EXCEPTION' ? `; reverted on-chain (${revertReason(err)})` : `; not confirmed (${revertReason(err)})`;
+      log(`${name} was not confirmed (${step.detail})`);
     }
-    const step = { name, hash: tx.hash, ok, detail };
-    roundOf(aggId).steps.push(step);
-    log(`${name} ${ok ? 'sent' : 'FAILED'} (${detail})`);
     return step;
   };
 
@@ -297,8 +329,7 @@ function v2Client({ contract, provider, wallet, l4, log = () => {} }) {
   const advance = async (aggId) => {
     let state = await readState(aggId);
     const step = dueStep(state, jury);
-    if (step && (await send(aggId, step))) state = await readState(aggId);
-    if (state.deadline > 0) roundOf(aggId).drawn = true;
+    if (step && (await send(aggId, step, state.phase))) state = await readState(aggId).catch(() => state);
     return state;
   };
 
@@ -323,7 +354,15 @@ function v2Client({ contract, provider, wallet, l4, log = () => {} }) {
     roundTimeoutMs() {
       return Math.max(l4.timeoutMs || 0, (jury.timeout + ROUND_TAIL_SECONDS + 90) * 1000);
     },
+    /**
+     * A control round after a watch: a whole round. One silent seat keeps the commit phase open until
+     * T+ (155 s), so a watch's 240 s can end before a healthy round does, and L4 would stop moving it.
+     */
+    controlTimeoutMs(watchMs) {
+      return Math.max(watchMs, this.roundTimeoutMs());
+    },
     async poll(aggId) {
+      roundOf(aggId);
       const state = await advance(aggId);
       if (state.phase === PHASE.FINAL || state.phase === PHASE.SETTLED) {
         const [scores, justificationCID, exists] = await contract.getEvaluation(aggId);
@@ -334,6 +373,7 @@ function v2Client({ contract, provider, wallet, l4, log = () => {} }) {
       return { status: 'pending', state };
     },
     async watch(aggId) {
+      roundOf(aggId);
       const state = await advance(aggId);
       const [scores, , exists] = await contract.getEvaluation(aggId);
       let status = 'timeout';
@@ -341,16 +381,27 @@ function v2Client({ contract, provider, wallet, l4, log = () => {} }) {
       else if (failedReason(state)) status = 'failed';
       return { status, commitReceived: state.commits, drawn: roundOf(aggId).drawn, state };
     },
-    /** Short polls while a step is about to be due, so the requester draws within its 30 s. */
+    /**
+     * Short polls while a step is about to be due, so the requester draws within its 30 s, and after a
+     * read that failed (no state): a step may be due, and nobody else is bound to send it.
+     */
     nextPollMs(state, pollIntervalMs) {
-      if (state && [PHASE.DRAW, PHASE.BEACON, PHASE.CLOSING].includes(state.phase)) return Math.min(pollIntervalMs, STEP_POLL_MS);
+      if (!state || [PHASE.DRAW, PHASE.BEACON, PHASE.CLOSING].includes(state.phase)) return Math.min(pollIntervalMs, STEP_POLL_MS);
       return pollIntervalMs;
     },
     readReveals(aggId, fromBlock) {
       return readRevealsV2(provider, contract, aggId, fromBlock);
     },
+    /**
+     * The steps L4 sent for a round, each with whether it holds: it was confirmed, or the round moved
+     * past the phase it was sent from all the same (someone else's transaction, or L4's next one).
+     */
     stepsOf(aggId) {
-      return roundOf(aggId).steps;
+      const round = roundOf(aggId);
+      return round.steps.map((step) => {
+        const movedOn = round.phase > step.phase;
+        return { name: step.name, hash: step.hash, ok: step.confirmed || movedOn, detail: step.confirmed || !movedOn ? step.detail : `${step.detail}; the round moved on without it` };
+      });
     },
     drawn(aggId) {
       return roundOf(aggId).drawn;
@@ -360,20 +411,25 @@ function v2Client({ contract, provider, wallet, l4, log = () => {} }) {
       return `jury K=${jury.K} M=${jury.M} N=${jury.N} P=${jury.P}, timeout ${jury.timeout} s from the draw (a result can come up to ${jury.timeout + ROUND_TAIL_SECONDS} s after it)`;
     },
     /**
-     * This run's rounds that are not settled yet, each with the command that settles it. L4 sends
-     * none: settlement scores the arbiters, and the next request settles due rounds anyway.
-     * @returns {Promise<Array<{ aggId: string, deadline: number, phase: number }>>}
+     * This run's rounds that still need someone: not drawn, or not settled, each with the command.
+     * L4 sends none of them here: a round is listed even when L4 could not follow it to its end.
+     * @returns {Promise<Array<{ aggId: string, phase: number|null, deadline: number|null }>>}
      */
     async unsettled() {
       const out = [];
       for (const aggId of rounds.keys()) {
         try {
           const state = await readState(aggId);
-          if (state.phase < PHASE.COMMIT || state.phase >= PHASE.SETTLED) continue;
-          out.push({ aggId, deadline: state.deadline, phase: state.phase });
-          log(`${aggId} is ${PHASE_NAME[state.phase]}, to settle after ${new Date(state.deadline * 1000).toISOString()}: ${leftOpenHint(aggId)}`);
+          if (state.phase >= PHASE.SETTLED) continue;
+          out.push({ aggId, phase: state.phase, deadline: state.deadline });
+          if (state.phase < PHASE.COMMIT) {
+            log(`${aggId} was not drawn: its prepay stays escrowed. Anyone may draw it within a day of the request: cast send ${l4.aggregatorAddress} 'drawJury(bytes32)' ${aggId}`);
+          } else {
+            log(`${aggId} is ${PHASE_NAME[state.phase]}, to settle after ${new Date(state.deadline * 1000).toISOString()}: ${leftOpenHint(aggId)}`);
+          }
         } catch (err) {
-          log(`the round ${aggId} could not be read: ${revertReason(err)}`);
+          out.push({ aggId, phase: null, deadline: null });
+          log(`the round ${aggId} could not be read (${revertReason(err)}): check it with cast call ${l4.aggregatorAddress} 'getRoundInfo(bytes32)' ${aggId}`);
         }
       }
       return out;
@@ -396,6 +452,7 @@ module.exports = {
   PHASE,
   PHASE_NAME,
   ROUND_TAIL_SECONDS,
+  MAX_STEP_SENDS,
   revertReason,
   dueStep,
   failedReason,
