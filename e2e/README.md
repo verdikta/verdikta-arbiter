@@ -160,25 +160,61 @@ Submits a real request on-chain (EOA-direct) to the **ReputationAggregator**,
 polls `getEvaluation`, and fetches the justification from IPFS. Nondeterministic
 (real oracle network + LLMs), so assertions are structural + optional winner.
 
-> **v1 only, for now.** L4 speaks the deployed **v1** aggregator
-> (`config.l4.aggregatorAddress` is the v1 Base Sepolia deployment): the 7-argument
-> `requestAIEvaluationWithApproval`, `maxTotalFee(maxOracleFee)`,
-> `getAggregationStatus` and the `NewOracleResponseRecorded` / `OracleSelected`
-> events (`src/l4/run-l4.js`, `src/l4/reveals.js`, `src/l2/claim/canary-chain.js`).
-> The v2 aggregator (verdikta-dispatcher `beacon` branch, not deployed yet) takes a
-> 10-argument request with the fee floor, the beacon flag and a per-request jury
-> `(K, M, N, P, timeout)`, prices it with `maxTotalFee(maxFee, minFee, withBeacons, K, P)`,
-> needs `drawJury(aggId)` from block B+2 (twice with beacons) and `promote` after
-> the commit phase closes, and reports through `getRoundInfo` and `RevealReceived`.
-> Porting L4 is open work. The K, M, N, P = 6, 4, 3, 2 figures below are v1's
-> fixed configuration; in v2 the request carries its own jury.
-
 ```bash
 export RPC_URL=https://sepolia.base.org
 export E2E_WALLET_PRIVATE_KEY=0x...          # dedicated, funded Base Sepolia key (secret!)
-# AGGREGATOR_ADDRESS defaults to config/e2e-config.json (l4.aggregatorAddress); override if needed
-node src/index.js l4 --junit results/l4.xml
+node src/index.js l4 --junit results/l4.xml  # the config's protocol and its aggregator
+node src/index.js l4 --protocol v1           # the v1 aggregator
 ```
+
+### The two protocols
+
+L4 speaks the **v1** aggregator (verdikta-dispatcher `main`) and the **v2** one (its `beacon`
+branch), behind one client (`src/l4/aggregator.js`). `config.l4.protocol` names which, `v2` on this
+branch; `--protocol`, then `L4_PROTOCOL` (the dispatch's `protocol` input), override it.
+
+| | v1 | v2 |
+|---|---|---|
+| Request | 7 arguments | 10: also `minFee`, `withBeacons` and the jury `(K, M, N, P, timeout)` from `config.l4.jury` |
+| Price | `maxTotalFee(maxOracleFee)`, all of it as value | `maxTotalFee(maxFee, minFee, withBeacons, K, P)`, less the wallet's credit (`ethOwed`): refunds and draw rewards stay in the aggregator and pay for the next request |
+| Who moves the round | the request selects and asks; the answers finish it | L4: `drawJury` from block B+2, `closeCommits` after T+ when at least M commits are in and the M+-th has not come, `promote` from block C+2 |
+| Where a round is | `getAggregationStatus` | `getRoundInfo` (phase, deadline, commits) |
+| Reveals | `NewOracleResponseRecorded` | `RevealReceived`, the counted ones (a late reveal is scored and not in the result), the slot's operator from `getSlot` |
+| A round with no result | `isFailed` | `isFailed` only once settled, so also a round in phases 3 to 5 past its own deadline |
+| Longest wait | `config.l4.timeoutMs` | the jury's timeout + 150 s + 90 s, when that is longer |
+| Left open | not finalized (`finalizeEvaluationTimeout` is printed) | not settled (`settle` is printed; the next request settles due rounds anyway) |
+
+**On v2 nothing happens until someone sends the next step**, and nobody else is bound to. L4 reads
+the round at each poll and sends the one step that is due, estimating first: a step someone else
+already sent, or one the answering node thinks is early, costs nothing and is tried again. Each step
+L4 sent is a check of the case (`round.drawJury`, `round.closeCommits`, `round.promote`). While a
+step is seconds away L4 polls every 3 s, so the requester's 30 s draw priority is kept. L4 never
+sends `settle`: it applies the round's outcomes to the arbiters' scores.
+
+**The aggregator must speak the protocol named.** `--aggregator`, then `L4_AGGREGATOR_ADDRESS` (the
+dispatch's `aggregator` input), then `config.l4.aggregatorAddresses[protocol]`. The repository
+secret `AGGREGATOR_ADDRESS` predates v2 and names v1's aggregator: only a v1 run reads it. Before
+anything is sent L4 calls that protocol's `maxTotalFee`, and a revert is a refusal that says so.
+
+**An abstention on v2 needs a jury that was drawn.** A watch for "no commit" draws the jury first
+(`claim.juryDrawn`, `round.juryDrawn`): no commit from a jury nobody drew proves nothing. A round
+with no commit charges nobody when it is settled (fewer than half of the seats committed).
+
+**The fault switch is v1's.** The adapter's canary fault switch measures a v1 request
+(`external-adapter/src/canaryFault/measure.js`), so on v2 it refuses and the claim is judged
+normally. A run that expects `armed` on v2 is refused before anything is sent: the fault scenarios
+run with `--protocol v1` until the switch measures a v2 draw.
+
+**Against the real contracts, with no chain transaction.** `src/__tests__/l4-v2-fork.test.js` runs
+L4 against a local `anvil` fork of Base Sepolia, with the drawn jury's arbiters played by
+`test/helpers/v2-fork.js` (each `OracleRequest` answered from the operator's own authorized sender,
+impersonated on the fork). It is opt-in, since it needs Foundry and reads the fork's state from a
+public RPC: `L4_V2_FORK=1 npx jest src/__tests__/l4-v2-fork.test.js` (about two minutes).
+`src/l4/__tests__/aggregator.test.js` holds the client to fakes, and pins the selectors found in
+the deployed v2 bytecode.
+
+The K, M, N, P = 6, 4, 3, 2 figures further down are v1's fixed configuration; in v2 the request
+carries its own jury.
 
 **The default set.** A run that names no scenario (no `--scenario`, a blank
 `L4_SCENARIO`: the nightly, and a dispatch with a blank `scenario` input) sends
@@ -419,9 +455,10 @@ If a step fails: `attach` writes nothing when any signature is wrong, so sign ag
   needs no secret.
 - **`l4-testnet`** — runs nightly (schedule, class 128, the
   [default set](#l4--live-testnet-acceptance): `canonical-vuln`) and via manual
-  dispatch; needs `RPC_URL` + `E2E_WALLET_PRIVATE_KEY` (and optional `AGGREGATOR_ADDRESS`),
+  dispatch; needs `RPC_URL` + `E2E_WALLET_PRIVATE_KEY` (and optional `AGGREGATOR_ADDRESS`, v1's),
   scoped to the `e2e` GitHub Environment. Dispatch inputs: `class_id`
-  (default `5555`), `expect_common`, `expect_release`, `expect_fault_switch`,
+  (default `5555`), `protocol` and `aggregator` ([The two protocols](#the-two-protocols)),
+  `expect_common`, `expect_release`, `expect_fault_switch`,
   `scenario` (blank by default, which runs the default set; the only way to run a
   `manualOnly` scenario, see [Scenarios](#scenarios), or a
   [claim scenario](#claim-scenarios-class-5555-only)):

@@ -26,16 +26,23 @@
     "scoreSumSlack": 5
   },
   "l4": {
+    "protocol": "v2",
     "network": "base_sepolia",
     "rpcUrl": "https://sepolia.base.org",
-    "aggregatorAddress": "0xe8a385E473EA710c5a88Cc72681a16a26fe380e4",
+    "aggregatorAddresses": {
+      "v1": "0xe8a385E473EA710c5a88Cc72681a16a26fe380e4",
+      "v2": "0x6EC2C84b0625Ca4CA67516A323F6e23f3a8C2033"
+    },
     "classId": 128,
     "fees": {
       "alpha": 500,
       "maxOracleFee": "150000000000000",
+      "minFee": "0",
       "estimatedBaseCost": "8000000000",
       "maxFeeScaling": 5
     },
+    "jury": { "K": 6, "M": 5, "N": 4, "P": 3, "timeout": 900 },
+    "withBeacons": false,
     "pollIntervalMs": 20000,
     "timeoutMs": 900000,
     "gasLimit": 4000000
