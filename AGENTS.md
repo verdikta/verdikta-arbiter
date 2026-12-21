@@ -372,7 +372,14 @@ version (`--class-id 5555 --expect-common <ver> --expect-release <sha>`, or the
 `docs/release-runbook.md` §3b. L4's claim scenarios (`claim-l4-*`, `e2e/README.md`)
 run on class 5555 and nothing else: nothing on an arbiter stops a claim on another
 class, so L4 refuses it, with no `--class-id` too, before anything is sent. The nightly
-holds none of them and stays on class 128. A change to what the providers are sent
+holds none of them. It asks for class 5555 as well (set in `e2e.yml` for the schedule
+alone, since 2026-12): on the public class 128 a round also draws other operators'
+arbiters and needs 4 commits of the 6 drawn, so a silent operator there turned the
+nightly red whatever this repository did. Its one request is the project's own archive,
+whose jury must be models the providers still serve: a retired juror is a request nobody
+commits to, and the archive's source, pin and CID change together (`e2e/README.md`,
+"Changing the archive"). A red nightly opens the issue "Nightly E2E is failing"
+(`nightly-notice`; "When the nightly fails"). A change to what the providers are sent
 has manual scenarios of its own for that step, each named when it applies:
 `bounty-171-replay` (images), `link-canary` (web tools), `pdf-canary` (a PDF whose
 answer is only a picture; every juror must report it `native`). A change to the quorum

@@ -219,6 +219,20 @@ The requested class comes from `--class-id`, then `L4_CLASS_ID`, then
 arbiters that register it on Base Sepolia are ones we control, so a request
 against 5555 exercises exactly the build that was just deployed there.
 
+**The nightly requests 5555 too.** `e2e.yml` sets `L4_CLASS_ID` to 5555 for the
+schedule alone; a dispatch keeps its `class_id` input, and a run that names no
+class anywhere (a blank input, a local run) still resolves to the config's 128.
+Until 2026-12 the nightly ran on 128, the public class. A round there draws 6
+arbiters from everyone registered on the class and needs 4 of them to commit, so
+it also tests arbiters this repository does not run: on 2026-12-21 the keeper
+listed 20 on class 128, ten of ours and ten of a second operator that had not
+committed since 2026-12-12, and a draw held 4 or more of ours about one time in
+three. A red nightly then said nothing about this repository. On 5555 it says
+that the project's own arbiters, their provider keys, the chain or IPFS failed
+to carry one request ([When the nightly fails](#when-the-nightly-fails)). What
+it no longer watches is the public class: read who serves it with
+`npm run audit-oracles` on a recent request, or on the keeper.
+
 Every revealing arbiter's justification carries a self-reported `arbiter`
 block (`adapter`, `aiNode`, `verdiktaCommon`, `release`). L4 prints it per
 arbiter (`arbiter.versions`) and, when asked, gates on it:
@@ -404,7 +418,7 @@ If a step fails: `attach` writes nothing when any signature is wrong, so sign ag
 - **`l2-claim`** — the [claim suite](#the-claim-suite---suite-claim-local-no-secret)
   and the testing tool's and harness's unit tests, on every PR, forks included;
   needs no secret.
-- **`l4-testnet`** — runs nightly (schedule, class 128, the
+- **`l4-testnet`** — runs nightly (schedule, class 5555, the
   [default set](#l4--live-testnet-acceptance): `canonical-vuln`) and via manual
   dispatch; needs `RPC_URL` + `E2E_WALLET_PRIVATE_KEY` (and optional `AGGREGATOR_ADDRESS`),
   scoped to the `e2e` GitHub Environment. Dispatch inputs: `class_id`
@@ -421,6 +435,38 @@ If a step fails: `attach` writes nothing when any signature is wrong, so sign ag
   The wallet must be funded first: the run prints `[l4] wallet=<addr> balance=…`,
   and an `insufficient funds` error within a second of submitting means it
   is empty (each request costs `maxTotalFee` ≈ 0.0018 ETH plus gas).
+- **`nightly-notice`** — after the scheduled run only. If a nightly job failed it
+  opens the issue "Nightly E2E is failing", or adds a comment to the open one,
+  with each job's result and the run's link; the first night that passes
+  comments and closes it. It uses the workflow's own token with `issues: write`
+  in that job alone: no secret, no webhook, no checkout. See
+  [When the nightly fails](#when-the-nightly-fails).
+
+### When the nightly fails
+
+The nightly failed from 2026-12-12 to 2026-12-21 and nobody was told: GitHub
+notifies one account of a scheduled run, the one that created the workflow,
+last changed its cron line or last re-enabled it, and only if that account has
+Actions notifications on. So a red nightly now opens an issue, and the issue is
+how it reaches people: **watch the repository with Issues on** (Watch → Custom →
+Issues, or All activity), or look for the open issue. A cancelled run says
+nothing. (A push to `main` that touches the workflow's paths while the nightly
+runs cancels it: both are in one concurrency group.)
+
+The run's link is in the issue; the failed check is at the end of the job's log.
+For `L4 acceptance (Base Sepolia)`:
+
+| The log says | Usual cause |
+|---|---|
+| `evaluation.fulfilled (status=timeout)` | Fewer than 4 of the 6 drawn arbiters committed in 15 minutes. `npm run audit-oracles -- <aggId>` (the id is in the log) shows who was drawn and who committed. If nobody did, the jury could not be run: a model in `archives/contract-vuln/manifest.json` that its provider retired (the 2026-12 failure; [change the jury](#changing-the-archive)), a provider key that is refused or out of credit (the doctor's `ai.provider_auth` on the arbiter host), or arbiters that are down |
+| `insufficient funds` within a second | The e2e wallet is empty (`[l4] wallet=` in the log) |
+| `gas estimation failed (… No active oracles available …)`, then `tx.mined` fails | Nobody is registered and active on the class at the request's fee |
+| `justification.fetchableJson` | The round settled; the public IPFS gateways did not serve the justification in time |
+| `L4 requires RPC_URL and E2E_WALLET_PRIVATE_KEY secrets` | The `e2e` environment lost a secret |
+
+The timed-out round stays unfinalized. Leave it: `finalizeEvaluationTimeout`
+applies the timeliness penalty to every drawn arbiter that did not commit, our
+own included.
 
 Secret guidance:
 
@@ -455,7 +501,44 @@ automatically. The built `.zip` is reproducible from source and is gitignored;
 the pinned `.cid` **is** committed.
 
 > Because the archive is content-addressed and the build is deterministic,
-> re-pinning the same source yields the same CID.
+> re-pinning the same source yields the same CID, on any machine: every entry
+> is stamped with the same wall-clock time whatever the time zone. (Until
+> 2026-12 the stamp was one instant, which the zip library wrote in local time,
+> so the archive pinned on US Eastern time was not the one CI predicted in UTC.
+> `link-canary` and `pdf-canary` were pinned that way: their `.cid` files name
+> the bytes that were pinned, and a rebuild today predicts another CID for them.)
+
+#### Changing the archive
+
+Arbiters fetch the archive by its CID, so its source, the pin and
+`archives/contract-vuln.cid` change together, in one pull request:
+
+1. Edit the source under `archives/contract-vuln/`.
+2. `npm run build-archive -- --validate --predict-cid`, and write the CID it
+   predicts into `archives/contract-vuln.cid`. `src/__tests__/canonical-archive.test.js`
+   (the `l2-claim` job, no secret) fails while the two disagree.
+3. Pin it from that branch, before the merge:
+   `IPFS_PINNING_KEY=<pinata-jwt> npm run build-archive -- --pin`. It writes the
+   CID the pinning service answers, which is the predicted one, so
+   `git status` stays clean; if it is not, the script says so and the file it
+   wrote is the one to commit.
+4. Re-run the pull request's `L2 pipeline (mock AI)` job. It fetches the
+   committed CID from a public gateway, so it is red until the archive is
+   pinned and green once it is: merge on green. A merge before the pin leaves
+   the nightly asking every arbiter for an archive nobody serves.
+
+**Its jury** is two models of class 128's pool, the public class
+(`gpt-5.6-terra` and `claude-sonnet-5` since 2026-12: the pool's two everyday
+models, undated ids, the jury `link-canary` and `pdf-canary` already name). An
+arbiter does not answer for a jury it did not run, so one retired model is a
+request nobody commits to: the first jury named `claude-sonnet-4-5-20250929`,
+which Anthropic retired on 2026-11-30, and the nightly then passed only while
+an operator on an older build still answered with one juror. The same test
+holds every juror to the pool of the installed `@verdikta/common`, so a pool
+refresh that drops a model fails CI until the archive is changed and pinned
+again. Before naming a model, read its provider's deprecation page, and check
+that the arbiters' `ai-node/src/config/models.ts` lists it: a juror the node
+does not list is sent no attachments, here the contract itself.
 
 **Why this matters in practice:** the `verdikta-dispatcher/demoClient` default
 archive (`QmSnynnZVufbeb9GVNLBjxBJ45FyHgjPYUHTvMK5VmQZcS`) has empty-string
@@ -503,7 +586,7 @@ Optional fields:
   `:<addendum>`, which is how the adapter receives it from the job.
 - `manualOnly: true` — the scenario never runs in a full-suite run, so the
   nightly L4 (which runs the [default set](#l4--live-testnet-acceptance) on
-  class 128) and the L2 job skip it. It runs only when named for L4 (`--scenario <id>`
+  class 5555) and the L2 job skip it. It runs only when named for L4 (`--scenario <id>`
   or the `scenario` dispatch input / `L4_SCENARIO`); naming it for L2 is an error.
   Use it for scenarios whose archive names a paid jury, and for an external
   package the project cannot re-pin.

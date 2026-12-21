@@ -77,7 +77,26 @@ is e2e.yml "w.dig('jobs', 'l4-testnet', 'environment')" '"e2e"' "L4 left the e2e
 is e2e.yml "w.dig('jobs', 'l2-mock', 'if')" \
     "\"github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository\"" \
     "L2's same-repo gate changed"
-is e2e.yml "w['jobs'].keys" '["l2-mock","l2-claim","l4-listings","l4-testnet"]' "jobs added or removed (check their secret gates)"
+is e2e.yml "w['jobs'].keys" '["l2-mock","l2-claim","l4-listings","l4-testnet","nightly-notice"]' "jobs added or removed (check their secret gates)"
+
+# The nightly notice: a red scheduled run opens an issue (or comments on the open one), a
+# green one closes it. It is the only job with a write permission, and that one is issues
+# alone; it reads no secret, sits in no environment, checks nothing out and runs no action,
+# so the permission never shares a job with a key or with code from the repository. It runs
+# on the schedule only, whatever the other jobs did, and waits for the three nightly jobs.
+is e2e.yml "w.dig('jobs', 'nightly-notice', 'if')" "\"always() && github.event_name == 'schedule'\"" "the nightly notice runs on other events, or not after a failure"
+is e2e.yml "w.dig('jobs', 'nightly-notice', 'needs')" '["l2-mock","l2-claim","l4-testnet"]' "the nightly notice no longer waits for the nightly's jobs"
+is e2e.yml "w.dig('jobs', 'nightly-notice', 'permissions')" '{"issues":"write"}' "the nightly notice's token permissions changed"
+is e2e.yml "w['jobs'].reject { |k, _| k == 'nightly-notice' }.values.map { |j| j['permissions'] }.compact" '[]' "another job sets token permissions of its own"
+is e2e.yml "JSON.generate(w.dig('jobs', 'nightly-notice')).include?('secrets.')" false "the nightly notice reads a secret"
+is e2e.yml "w.dig('jobs', 'nightly-notice', 'environment')" 'null' "the nightly notice runs in an environment"
+is e2e.yml "w.dig('jobs', 'nightly-notice', 'steps').any? { |s| s.key?('uses') }" false "the nightly notice runs an action: it must stay one script with no checkout"
+is e2e.yml "w.dig('jobs', 'nightly-notice', 'continue-on-error')" 'null' "a notice that cannot be posted must fail its job"
+# Its text is fixed but for the three job results and the run's link, and each reaches the
+# script through the environment, never pasted into it.
+is e2e.yml "w.dig('jobs', 'nightly-notice', 'steps', 0, 'run').include?('\${{')" false "the nightly notice pastes an expression into its script"
+is e2e.yml "w.dig('jobs', 'nightly-notice', 'steps', 0, 'env').keys" '["GH_TOKEN","GH_REPO","RUN_URL","L2_MOCK","L2_CLAIM","L4","TITLE"]' "the nightly notice's inputs changed"
+is e2e.yml "w.dig('jobs', 'nightly-notice', 'steps', 0, 'env').values_at('L2_MOCK', 'L2_CLAIM', 'L4')" '["${{ needs.l2-mock.result }}","${{ needs.l2-claim.result }}","${{ needs.l4-testnet.result }}"]' "the nightly notice no longer reports the three jobs' results"
 
 # The L4 listings' check (node A9): no secret, no environment, and never on the nightly. A dispatch runs it
 # only with requests; it measures what a production statement says, so it runs the runner under runsc.
@@ -109,12 +128,15 @@ is e2e.yml "w.dig('jobs', 'l2-claim', 'steps').any? { |s| s['run'].to_s.include?
 is e2e.yml "w.dig('jobs', 'l2-claim', 'steps').any? { |s| s['run'].to_s.include?('npm test') && s['working-directory'] == 'testing-tool' }" true "the testing tool's unit tests are not run"
 is e2e.yml "w.dig('jobs', 'l2-claim', 'steps').any? { |s| s['run'].to_s.include?('npm ci') && s['working-directory'] == 'testing-tool' }" true "the claim suite's testing-tool mode needs the tool's deps"
 
-# Unchanged: the nightly names no class and no scenario, so it stays on config.l4.classId
-# (128) with no claim scenario, and the only route to one is a dispatch input.
+# The nightly names no scenario, so it holds no claim scenario, and the only route to one is
+# a dispatch input. Its class is 5555, set for the schedule alone (since 2026-12: on the
+# public class a draw also takes other operators' arbiters, and half of that class was a
+# silent operator). A dispatch keeps its own input: a blank one still resolves to
+# config.l4.classId (128), where a claim is refused.
 is e2e.yml "w.dig('jobs', 'l4-testnet', 'steps').find { |s| s['run'].to_s.include?('src/index.js l4') }['run'].lines.grep(/src\\/index\\.js l4/).map(&:strip)" \
     '["node src/index.js l4 --junit results/l4.xml --report results/l4.json"]' \
     "the L4 command line changed: the nightly must name no class and no scenario"
-is e2e.yml "w.dig('jobs', 'l4-testnet', 'steps').find { |s| s['run'].to_s.include?('src/index.js l4') }.dig('env', 'L4_CLASS_ID')" '"${{ inputs.class_id }}"' "L4_CLASS_ID is no longer only the dispatch input"
+is e2e.yml "w.dig('jobs', 'l4-testnet', 'steps').find { |s| s['run'].to_s.include?('src/index.js l4') }.dig('env', 'L4_CLASS_ID')" "\"\${{ github.event_name == 'schedule' && '5555' || inputs.class_id }}\"" "L4_CLASS_ID is no longer 5555 on the schedule and the dispatch input otherwise"
 is e2e.yml "w.dig('jobs', 'l4-testnet', 'steps').find { |s| s['run'].to_s.include?('src/index.js l4') }.dig('env', 'L4_SCENARIO')" '"${{ inputs.scenario }}"' "L4_SCENARIO is no longer only the dispatch input"
 
 # installer: every change to the installer or to what it renders runs its tests,
