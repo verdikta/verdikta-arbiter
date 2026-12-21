@@ -34,7 +34,7 @@ on:
         type: boolean
         default: false
       class_id:
-        description: 'L4: class to request. 5555 is the testnet canary class (arbiters we control, upgraded first); the nightly uses config.l4.classId (128).'
+        description: 'L4: class to request. 5555 is the testnet canary class (arbiters we control, upgraded first); the nightly requests it too. Blank = config.l4.classId (128).'
         type: string
         default: '5555'
       expect_common:
@@ -380,8 +380,13 @@ jobs:
           RPC_URL: ${{ secrets.RPC_URL }}
           AGGREGATOR_ADDRESS: ${{ secrets.AGGREGATOR_ADDRESS }}
           E2E_WALLET_PRIVATE_KEY: ${{ secrets.E2E_WALLET_PRIVATE_KEY }}
-          # Dispatch inputs (empty on the nightly schedule → config defaults apply).
-          L4_CLASS_ID: ${{ inputs.class_id }}
+          # Dispatch inputs (empty on the nightly schedule → config defaults apply),
+          # but for the class: the nightly asks for 5555, which only the project's own
+          # test arbiters serve. On the public class (128) a draw also takes other
+          # operators' arbiters, and a round needs 4 commits from the 6 drawn: when half
+          # of the class was a silent operator (2026-12) the nightly could not pass
+          # whatever this repository did. A dispatch keeps its own input, blank included.
+          L4_CLASS_ID: ${{ github.event_name == 'schedule' && '5555' || inputs.class_id }}
           L4_EXPECT_COMMON: ${{ inputs.expect_common }}
           L4_EXPECT_RELEASE: ${{ inputs.expect_release }}
           L4_SCENARIO: ${{ inputs.scenario }}
@@ -400,3 +405,62 @@ jobs:
           name: l4-report
           path: e2e/results/
           if-no-files-found: ignore
+
+  # ── Nightly notice: a red nightly opens an issue, a green one closes it ─────
+  # The nightly failed from 2026-12-12 to 2026-12-21 and nobody was told: GitHub
+  # notifies one account of a scheduled run (whoever created the workflow or last
+  # changed its cron line), if that account has Actions notifications on. An
+  # issue reaches everyone who watches the repository, and stays open while the
+  # nightly is red. It uses the workflow's own token, with issues: write in this
+  # job alone: no new secret, no webhook, no checkout, and no job that holds a
+  # secret gets the permission. The text is fixed but for the job results and the
+  # run's link, so nothing an arbiter or a provider answered is posted.
+  nightly-notice:
+    name: Nightly notice
+    needs: [l2-mock, l2-claim, l4-testnet]
+    if: always() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open, update or close the nightly issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          L2_MOCK: ${{ needs.l2-mock.result }}
+          L2_CLAIM: ${{ needs.l2-claim.result }}
+          L4: ${{ needs.l4-testnet.result }}
+          TITLE: Nightly E2E is failing
+        run: |
+          results="- L2 pipeline (mock AI): $L2_MOCK
+          - L2 claim pipeline (local, no secret): $L2_CLAIM
+          - L4 acceptance (Base Sepolia): $L4"
+          # Only an issue this workflow opened: anyone can open one with the same title.
+          open=$(gh issue list --state open --author 'github-actions[bot]' --limit 100 --json number,title \
+            --jq 'map(select(.title == env.TITLE)) | (.[0].number // empty)')
+          case " $L2_MOCK $L2_CLAIM $L4 " in
+            *" failure "*)
+              body="The scheduled E2E run failed: $RUN_URL
+
+          $results
+
+          What each job needs and the usual causes: e2e/README.md, \"When the nightly fails\". This issue gets a comment for every failed night and is closed by the first night that passes."
+              if [ -n "$open" ]; then
+                gh issue comment "$open" --body "$body"
+              else
+                gh issue create --title "$TITLE" --body "$body"
+              fi
+              ;;
+            *" cancelled "*|*" skipped "*)
+              echo "Not a whole run ($L2_MOCK, $L2_CLAIM, $L4): nothing to say."
+              ;;
+            *)
+              if [ -n "$open" ]; then
+                gh issue comment "$open" --body "The scheduled E2E run passed again: $RUN_URL"
+                gh issue close "$open"
+              else
+                echo "The nightly passed and no issue is open."
+              fi
+              ;;
+          esac

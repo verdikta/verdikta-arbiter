@@ -34,15 +34,19 @@ const CLAIM_IDS = ['claim-l4-valid', 'claim-l4-front-gate', 'claim-l4-runner-gat
 const ALL_CLAIMS = CLAIM_IDS.join(',');
 
 /**
- * What the nightly sends: the project's own archive alone. Class, fees and value are frozen
+ * What the nightly sends: the project's own archive alone. Fees and value are frozen
  * from 2c0e94a (node A6b). Node A27 took out the example-frontend's package, whose jury
  * names a model the provider retired: it runs only when named. Since every juror must
  * answer (ai-node/src/utils/juryQuorum.ts) it is `incomplete-jury`, the request nobody
  * may commit to.
+ *
+ * The class was 128, the config's, until 2026-12. The workflow now sets 5555 for the
+ * schedule: only the project's own test arbiters serve it, and on 128 a draw also took a
+ * second operator's arbiters, which had stopped answering (4 commits of 6 drawn are needed).
  */
 const INCOMPLETE_JURY_CID = 'QmSHXfBcrfFf4pnuRYCbHA8rjKkDh1wjqas3Rpk3a2uAWH';
 const NIGHTLY = Object.freeze({
-  classId: 128,
+  classId: 5555,
   ids: ['canonical-vuln'],
   cids: [[fs.readFileSync(path.join(E2E, 'archives', 'contract-vuln.cid'), 'utf8').trim()]],
   alpha: 500n,
@@ -380,8 +384,11 @@ describe('--class-id 5555 --expect-common --expect-release runs the claim scenar
   });
 });
 
-describe('the nightly: the project\'s own archive, on class 128, with the calldata it always had', () => {
-  const schedule = { L4_CLASS_ID: '', L4_EXPECT_COMMON: '', L4_EXPECT_RELEASE: '', L4_SCENARIO: '' };
+describe('the nightly: the project\'s own archive, on class 5555, with the fees and value it always had', () => {
+  // What the workflow's expressions give on the schedule: every dispatch input is blank,
+  // and the class is the one e2e.yml sets for that event.
+  const schedule = { L4_CLASS_ID: '5555', L4_EXPECT_COMMON: '', L4_EXPECT_RELEASE: '', L4_SCENARIO: '' };
+  const blankClass = { ...schedule, L4_CLASS_ID: '' };
   const nightly = ['--junit', 'results/l4.xml', '--report', 'results/l4.json'];
 
   const assertNightly = (r) => {
@@ -402,7 +409,7 @@ describe('the nightly: the project\'s own archive, on class 128, with the callda
     expect(chain.reads).not.toContain('responseTimeoutSeconds');
   };
 
-  it('the committed scenarios on the schedule\'s blank inputs: class 128, canonical-vuln alone, the same calldata', async () => {
+  it('the committed scenarios on the schedule\'s inputs: class 5555, canonical-vuln alone, the same fees and value', async () => {
     await startChain();
     const r = await l4(nightly, schedule, { cwd: dir });
     expect(r.code).toBe(0);
@@ -429,30 +436,39 @@ describe('the nightly: the project\'s own archive, on class 128, with the callda
     expect(r.out).toMatch(/using configured gasLimit=4000000/);
   });
 
-  it('the canary gate\'s dispatch (class 5555, no scenario) runs the same default set on 5555, with no claim among them', async () => {
+  it('the canary gate\'s dispatch (class 5555, no scenario) is the same run: the default set on 5555, with no claim among them', async () => {
     await startChain();
-    const r = await l4(nightly, { ...schedule, L4_CLASS_ID: '5555' });
+    const r = await l4(nightly, { ...blankClass, L4_CLASS_ID: '5555' });
     expect(r.code).toBe(0);
     expect(chain.sent.map((tx) => tx.requestedClass)).toEqual(NIGHTLY.ids.map(() => 5555));
     expect(chain.sent.map((tx) => tx.cids)).toEqual(NIGHTLY.cids);
   });
 
-  it('incomplete-jury, the example-frontend\'s package, never reaches the nightly\'s class, and names its release', async () => {
+  it('a run that names no class anywhere (a dispatch with a blank class_id, a local run) still asks for the config\'s 128', async () => {
     await startChain();
-    const byFlag = await l4(['--scenario', 'incomplete-jury'], schedule);
+    const r = await l4(nightly, blankClass);
+    expect(r.code).toBe(0);
+    expect(chain.sent.map((tx) => tx.requestedClass)).toEqual(NIGHTLY.ids.map(() => 128));
+    expect(chain.sent.map((tx) => tx.cids)).toEqual(NIGHTLY.cids);
+  });
+
+  it('incomplete-jury, the example-frontend\'s package, is refused on a defaulted class, and names its release on 5555', async () => {
+    await startChain();
+    const byFlag = await l4(['--scenario', 'incomplete-jury'], blankClass);
     expect(byFlag.code).toBe(1);
     expect(byFlag.out).toMatch(/"incomplete-jury" run only on the canary class 5555, and this run resolved to class 128/);
-    const byDispatch = await l4([], { ...schedule, L4_CLASS_ID: '5555', L4_SCENARIO: 'incomplete-jury' });
+    const byDispatch = await l4([], { ...schedule, L4_SCENARIO: 'incomplete-jury' });
     expect(byDispatch.code).toBe(1);
     expect(byDispatch.out).toMatch(/"incomplete-jury" are a release gate, and need --expect-common and --expect-release/);
     expect(chain.calls).toEqual([]);
     expect(chain.sent).toEqual([]);
   });
 
-  it('the workflow still runs the nightly with no class and no scenario on its command line', () => {
+  it('the workflow still runs the nightly with no class and no scenario on its command line: the schedule alone sets 5555', () => {
     const yml = fs.readFileSync(path.join(E2E, '..', '.github', 'workflows', 'e2e.yml'), 'utf8');
     expect(yml).toContain("- cron: '0 7 * * *'");
-    expect(yml).toContain('L4_CLASS_ID: ${{ inputs.class_id }}');
+    // 5555 on the schedule; a dispatch keeps its input, and a blank one is the config's class below.
+    expect(yml).toContain("L4_CLASS_ID: ${{ github.event_name == 'schedule' && '5555' || inputs.class_id }}");
     expect(yml).toContain('L4_SCENARIO: ${{ inputs.scenario }}');
     expect(yml).toContain('node src/index.js l4 --junit results/l4.xml --report results/l4.json\n');
     // The dispatch's scenario input is blank by default, so a dispatch selects what the nightly

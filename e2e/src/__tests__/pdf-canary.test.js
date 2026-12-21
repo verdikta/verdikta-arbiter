@@ -7,9 +7,9 @@
 
 const fs = require('fs');
 const path = require('path');
-const AdmZip = require('adm-zip');
 const { loadScenarios, DEFAULT_SCENARIOS } = require('../scenario-loader');
 const { buildPdf, renderPicture, OUT, ANSWER, CANARY_CODE, PAGE_1_TEXT, PAGE_3_TEXT } = require('../../scripts/build-pdf-canary');
+const { buildZip } = require('../../scripts/build-archive');
 
 const E2E = path.join(__dirname, '..', '..');
 const ARCHIVE = path.join(E2E, 'archives', 'pdf-canary');
@@ -82,12 +82,7 @@ describe('the pdf-canary archive', () => {
   });
 
   it('zips to the same bytes every time (what build-archive pins)', () => {
-    const zip = () => {
-      const archive = new AdmZip();
-      for (const file of fs.readdirSync(ARCHIVE).sort()) archive.addFile(file, fs.readFileSync(path.join(ARCHIVE, file)));
-      archive.getEntries().forEach((entry) => { entry.header.time = new Date('2020-01-01T00:00:00Z'); });
-      return archive.toBuffer();
-    };
+    const zip = () => buildZip(ARCHIVE).buffer;
     expect(zip().equals(zip())).toBe(true);
   });
 });
