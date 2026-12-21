@@ -225,9 +225,9 @@ class anywhere (a blank input, a local run) still resolves to the config's 128.
 Until 2026-12 the nightly ran on 128, the public class. A round there draws 6
 arbiters from everyone registered on the class and needs 4 of them to commit, so
 it also tests arbiters this repository does not run: on 2026-12-21 the keeper
-listed 20 on class 128, ten of ours and ten of a second operator that had not
-committed since 2026-12-12, and a draw held 4 or more of ours about one time in
-three. A red nightly then said nothing about this repository. On 5555 it says
+listed 20 on class 128, ten of ours and ten of a second operator whose arbiters
+were drawn and committed nothing, and a draw held 4 or more of ours about one
+time in three. A red nightly then said nothing about this repository. On 5555 it says
 that the project's own arbiters, their provider keys, the chain or IPFS failed
 to carry one request ([When the nightly fails](#when-the-nightly-fails)). What
 it no longer watches is the public class: read who serves it with
@@ -520,8 +520,8 @@ Arbiters fetch the archive by its CID, so its source, the pin and
 3. Pin it from that branch, before the merge:
    `IPFS_PINNING_KEY=<pinata-jwt> npm run build-archive -- --pin`. It writes the
    CID the pinning service answers, which is the predicted one, so
-   `git status` stays clean; if it is not, the script says so and the file it
-   wrote is the one to commit.
+   `git status` stays clean; if the two differ, the script says so and the file
+   it wrote is the one to commit.
 4. Re-run the pull request's `L2 pipeline (mock AI)` job. It fetches the
    committed CID from a public gateway, so it is red until the archive is
    pinned and green once it is: merge on green. A merge before the pin leaves
@@ -533,8 +533,9 @@ models, undated ids, the jury `link-canary` and `pdf-canary` already name). An
 arbiter does not answer for a jury it did not run, so one retired model is a
 request nobody commits to: the first jury named `claude-sonnet-4-5-20250929`,
 which Anthropic retired on 2026-11-30, and the nightly then passed only while
-an operator on an older build still answered with one juror. The same test
-holds every juror to the pool of the installed `@verdikta/common`, so a pool
+an operator on an older build still answered with one juror.
+`canonical-archive.test.js` holds every juror to the pool of the installed
+`@verdikta/common`, so a pool
 refresh that drops a model fails CI until the archive is changed and pinned
 again. Before naming a model, read its provider's deprecation page, and check
 that the arbiters' `ai-node/src/config/models.ts` lists it: a juror the node
