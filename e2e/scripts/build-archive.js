@@ -20,14 +20,19 @@
  *   IPFS_PINNING_KEY=<jwt> npm run build-archive -- --pin  # pin + record CID
  */
 
-require('dotenv').config();
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const AdmZip = require('adm-zip');
 
 const ROOT = path.join(__dirname, '..');
-const FIXED_MTIME = new Date('2020-01-01T00:00:00Z'); // deterministic zip bytes
+// Every entry is stamped 2020-01-01 00:00:00, written here in the machine's own time
+// zone: the zip library turns a Date into the zip's DOS time with the local getters
+// (getHours and the like), so one instant gave other bytes, and another CID, in every
+// time zone. Until 2026-12 this was `new Date('2020-01-01T00:00:00Z')`: the archive
+// pinned from a machine on US Eastern time was not the one CI predicted in UTC.
+// These fields give the bytes the UTC build always gave.
+const FIXED_MTIME = new Date(2020, 0, 1, 0, 0, 0);
 
 function parseArgs(argv) {
   const opts = { src: 'archives/contract-vuln', flags: new Set() };
@@ -118,7 +123,8 @@ async function pinArchive(buffer, cidOut) {
   }
 }
 
-(async () => {
+async function main() {
+  require('dotenv').config(); // IPFS_PINNING_KEY for --pin; not read when a test requires this file
   const opts = parseArgs(process.argv);
   const { buffer, files } = buildZip(opts.srcDir);
   fs.mkdirSync(path.dirname(opts.out), { recursive: true });
@@ -133,10 +139,21 @@ async function pinArchive(buffer, cidOut) {
     console.log(`Predicted CIDv0: ${await predictCid(buffer)}`);
   }
   if (opts.flags.has('pin')) {
+    const predicted = await predictCid(buffer);
     const cid = await pinArchive(buffer, opts.cidOut);
     console.log(`Pinned. CID=${cid}  →  recorded in ${opts.cidOut}`);
+    if (cid !== predicted) {
+      console.warn(`Warning: the pinning service answered ${cid}, and the offline prediction was ${predicted}. `
+        + `The recorded CID is the pinned one: commit ${path.relative(ROOT, opts.cidOut)} as it now is.`);
+    }
   }
-})().catch((err) => {
-  console.error(`build-archive failed: ${err.message}`);
-  process.exit(1);
-});
+}
+
+if (require.main === module) {
+  main().catch((err) => {
+    console.error(`build-archive failed: ${err.message}`);
+    process.exit(1);
+  });
+}
+
+module.exports = { buildZip, predictCid };
