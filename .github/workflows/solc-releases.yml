@@ -4,6 +4,10 @@ name: Solc releases
 # the compilers in an image). A release newer than the list is refused at listing until the list has it, so this goes red
 # when binaries.soliditylang.org has one: run `node scripts/solc-releases.js --write` in code-runner/ and release the runner.
 # It also goes red if a release already on the list changed upstream, which is for a person to look at.
+#
+# A red run on main opens the issue "Solc releases check is failing" (or comments on the open one), and the first green one
+# closes it (`notice`; code-runner/README.md, "When the weekly check fails"). Before 2026-12 nothing said so: every run from
+# 2026-11-23, the Monday after 0.8.39 came out, to 2026-12-21 was red.
 
 on:
   schedule:
@@ -25,3 +29,50 @@ jobs:
       - name: Compare with binaries.soliditylang.org
         working-directory: code-runner
         run: node scripts/solc-releases.js --check
+
+  # The only job with a write permission, and that one is issues alone. It reads no secret, checks nothing out and runs no
+  # action, and its text is fixed but for the check's result and the run's link, which reach the script through the
+  # environment. The schedule runs on main; a run started by hand counts only there, since another branch's table says
+  # nothing about main's. .github/tests/workflow-triggers.test.sh pins all of this.
+  notice:
+    name: Notice
+    needs: [check]
+    if: always() && (github.event_name == 'schedule' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open, update or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          CHECK: ${{ needs.check.result }}
+          TITLE: Solc releases check is failing
+        run: |
+          # Only an issue this workflow opened: anyone can open one with the same title.
+          open=$(gh issue list --state open --author 'github-actions[bot]' --limit 100 --json number,title \
+            --jq 'map(select(.title == env.TITLE)) | (.[0].number // empty)')
+          case "$CHECK" in
+            failure)
+              body="The check of the code runner's list of official solc releases failed: $RUN_URL
+
+          The run's log names what differs. The usual cause is a new Solidity release: until the list has it, the listing check refuses an env image that holds it (SOLC_NOT_OFFICIAL). What to do, and what else has to move before a listing can use the release: code-runner/README.md, \"When the weekly check fails\". This issue gets a comment for every failed run and is closed by the first run that passes."
+              if [ -n "$open" ]; then
+                gh issue comment "$open" --body "$body"
+              else
+                gh issue create --title "$TITLE" --body "$body"
+              fi
+              ;;
+            success)
+              if [ -n "$open" ]; then
+                gh issue comment "$open" --body "The check passed again: $RUN_URL"
+                gh issue close "$open"
+              else
+                echo "The check passed and no issue is open."
+              fi
+              ;;
+            *)
+              echo "Not a whole run ($CHECK): nothing to say."
+              ;;
+          esac

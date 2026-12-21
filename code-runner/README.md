@@ -1329,6 +1329,26 @@ upstream has a release the table lacks. `.github/workflows/solc-releases.yml` ru
 newer than the table is refused, and the detail names the table's newest and its date. A maker on a brand-new
 solc waits for a runner update.
 
+**When the weekly check fails.** A red run on `main` opens the issue "Solc releases check is failing", comments on
+it while it stays red, and the first green run closes it (the workflow's `notice` job; a run started by hand counts
+only on `main`). Every run from 2026-11-23, the Monday after 0.8.39 came out, to 2026-12-21 was red and nothing said so.
+
+1. In `code-runner/`: `node scripts/solc-releases.js --write`, then `--check` and `npm test`. `--write` only adds.
+   If it stops because a release in the table changed upstream or is no longer listed, leave the table alone and
+   find out why: a release's bytes do not change.
+2. Read each new hash from a second place before it is merged: the SHA-256 of the file the site serves
+   (`<platform>/<the file list.json names>`; hash it, do not run it), and the digest GitHub shows for
+   `solc-static-linux` (amd64) and `solc-static-linux-arm` (arm64) on that release of the Solidity repository.
+3. Merge it. No arbiter needs it to judge: a claim never reads the table, and an arbiter gets the new one with its
+   next upgrade like any other change under `src/`.
+4. A listing can name the release only when the runner that checks listings has the table. The attestation site
+   runs the runner at the commit its builder pins (verdikta-applications, `stake-attestation/builder/action/pins.json`;
+   that repository's README, "Moving the arbiter pin"), so the pin has to move to a commit with the new table.
+
+A breaking Solidity release (0.9.0 was the first in six years) gets a row like any other: the table says which
+bytes are official, not what they compile. Whether a project builds on it is the listing check's build, under the
+image's own forge.
+
 **Only the listing reads it.** A claim never does, so two arbiters on different runner versions can't split on
 a new release, and only the runner the builder calls needs the current table. That's why it isn't in
 `@verdikta/common`, and why the claim tests named "Known limit" still show what a fake `solc` does to a claim:

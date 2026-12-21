@@ -155,4 +155,35 @@ is installer.yml "JSON.generate(w['jobs']).include?('secrets.')" false "the inst
 is installer.yml "w.dig('jobs', 'chainlink-2-23', 'runs-on')" '"ubuntu-latest"' "the Chainlink measure left amd64: the image has no arm64 variant"
 is installer.yml "w.dig('jobs', 'chainlink-2-23', 'steps').any? { |s| s['run'].to_s.include?('job-timeouts.integration.sh') }" true "the Chainlink measure is not run"
 
+# The weekly solc-releases check and its notice. The check reads the public release lists and
+# nothing else: no secret, a read-only token, no pull_request_target. Its notice is held as the
+# nightly's is: a red run on main opens an issue (or comments on the open one), a green one
+# closes it; the only write permission is issues, in a job with no secret, no environment, no
+# checkout and no action; the check's result and the run's link reach the script through the
+# environment. It runs for the schedule, and for a run started by hand only on main: another
+# branch's table says nothing about main's. Before 2026-12 the check was red for five runs
+# and nothing said so.
+[ -f "$WF/solc-releases.yml" ] && ok || bad "solc-releases.yml is missing"
+is solc-releases.yml "on.keys.sort" '["schedule","workflow_dispatch"]' "runs on other events (a pull_request trigger would need the notice's gate read again)"
+is solc-releases.yml "on['schedule']" '[{"cron":"17 6 * * 1"}]' "weekly schedule changed"
+is solc-releases.yml "w['permissions']" '{"contents":"read"}' "token permissions changed"
+is solc-releases.yml "w['jobs'].keys" '["check","notice"]' "jobs added or removed (check their secret gates)"
+is solc-releases.yml "JSON.generate(w['jobs']).include?('secrets.')" false "reads a secret"
+is solc-releases.yml "w.dig('jobs', 'check', 'permissions')" 'null' "the check sets token permissions of its own"
+is solc-releases.yml "w.dig('jobs', 'check', 'continue-on-error')" 'null' "the check may fail without failing the workflow"
+is solc-releases.yml "w.dig('jobs', 'check', 'steps').any? { |s| s['continue-on-error'] }" false "a step of the check may fail silently"
+is solc-releases.yml "w.dig('jobs', 'check', 'steps').any? { |s| s['run'].to_s.include?('node scripts/solc-releases.js --check') && s['working-directory'] == 'code-runner' }" true "the check is not run"
+is solc-releases.yml "w.dig('jobs', 'notice', 'if')" "\"always() && (github.event_name == 'schedule' || github.ref == 'refs/heads/main')\"" "the notice runs for other branches, or not after a failure"
+is solc-releases.yml "w.dig('jobs', 'notice', 'needs')" '["check"]' "the notice no longer waits for the check"
+is solc-releases.yml "w.dig('jobs', 'notice', 'permissions')" '{"issues":"write"}' "the notice's token permissions changed"
+is solc-releases.yml "w.dig('jobs', 'notice', 'environment')" 'null' "the notice runs in an environment"
+is solc-releases.yml "w.dig('jobs', 'notice', 'steps').length" '1' "the notice must stay one script"
+is solc-releases.yml "w.dig('jobs', 'notice', 'steps').any? { |s| s.key?('uses') }" false "the notice runs an action: it must stay one script with no checkout"
+is solc-releases.yml "w.dig('jobs', 'notice', 'continue-on-error')" 'null' "a notice that cannot be posted must fail its job"
+is solc-releases.yml "w.dig('jobs', 'notice', 'steps', 0, 'continue-on-error')" 'null' "a notice that cannot be posted must fail its job"
+is solc-releases.yml "w.dig('jobs', 'notice', 'steps', 0, 'run').include?('\${{')" false "the notice pastes an expression into its script"
+is solc-releases.yml "w.dig('jobs', 'notice', 'steps', 0, 'env').keys" '["GH_TOKEN","GH_REPO","RUN_URL","CHECK","TITLE"]' "the notice's inputs changed"
+is solc-releases.yml "w.dig('jobs', 'notice', 'steps', 0, 'env', 'CHECK')" '"${{ needs.check.result }}"' "the notice no longer reports the check's result"
+is solc-releases.yml "w.dig('jobs', 'notice', 'steps', 0, 'env', 'GH_TOKEN')" '"${{ github.token }}"' "the notice uses another token than the workflow's own"
+
 echo "pass=$pass fail=$fail"; [ "$fail" = "0" ]
