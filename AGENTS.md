@@ -111,7 +111,7 @@ event FulfillAIEvaluation(bytes32 indexed aggRequestId, uint256[] aggregated, st
 
 `BadJury` unless K >= M >= N >= P >= 1, N <= 40, P >= 2 unless N == 1, K <= `maxJury()` (default 50)
 and K <= the keeper's `shortlistSize()` (60), and `tPlus()` (155 s) < timeout <= `maxTimeout()`
-(3,600 s), timeout >= 900 s (`AggregatorLib.MIN_TIMEOUT`) and <= one day (86,400 s, `AggregatorLib.MAX_TIMEOUT`, whatever `maxTimeout()` says). The aggregator has no `K()`/`M()`/`N()`/`P()`/`responseTimeoutSeconds()`: the jury is the
+(7,200 s), timeout >= 900 s (`AggregatorLib.MIN_TIMEOUT`) and <= one day (86,400 s, `AggregatorLib.MAX_TIMEOUT`, whatever `maxTimeout()` says). The aggregator has no `K()`/`M()`/`N()`/`P()`/`responseTimeoutSeconds()`: the jury is the
 request's. Class presets (Small 6/5/4/3/900 s, Medium 8/5/4/3/900, Large 21/16/13/10/900, Jumbo
 50/38/27/17/900 with beacons) are app-level, not protocol constants.
 
@@ -120,7 +120,14 @@ one-number answer is a single score); the rich JSON (scores + justification text
 `justificationCID` on IPFS. A round: request (block B) → `drawJury` → commits → the commit phase closes
 at the M+-th commit or after T+ with at least M (`closeCommits`) → `promote` (from C+2) draws M of the
 commits → reveals → finalization at the N-th counted reveal → `settle` after the deadline applies the
-scores. Known **v1** aggregator deployments used by the example apps: Base Sepolia
+scores. M+ = K - max(1, floor((K - M) / 2)), never below M (Small 6/5: 5, Medium 8/5: 7, Large 21/16:
+19, Jumbo 50/38: 44): a Small round's fifth commit closes the phase, all five committers are promoted,
+and the sixth seat's later commit is ignored. A round's T+ is `tPlus()` (155 s) or its timeout /
+`T_PLUS_DIVISOR()` (6), whichever is longer (900 s → 155, 1,800 → 300, 3,600 → 600, 7,200 → 1,200);
+`getRoundInfo(aggId).windowEnd` holds it. These rules, the 7,200 s `maxTimeout()`, the bonus factor and
+the -20 idle charge below are the source's since 2026-12-24; the deployed testnet contracts still use
+the earlier values (M+ = M + ceil((K - M) / 2), T+ = `tPlus()`, 3,600 s, bonus 3 x the fee, idle -50)
+until the next deployment. Known **v1** aggregator deployments used by the example apps: Base Sepolia
 `0xe8a385E473EA710c5a88Cc72681a16a26fe380e4`, Base Mainnet
 `0xd8F38bCBEE43bE3bd31655a563f20c9B3e67142a` (v1 only; verify before relying on these —
 they are network state, not tracked in this repo; see `docs/deployments.md`).
@@ -258,8 +265,9 @@ arbiter is one job: its key is `keyOf(oracle, jobId)` = `keccak256(abi.encodePac
   and is scored once per slot. The draw fails (refunded) only with zero eligible (`NoEligibleArbiters`).
 - **Earnings (ETH, in the aggregator's `ethOwed`, to the operator's `owner()`):** each dispatched slot
   is credited `max(posted fee as of B, the request's minFee)` at the draw (`BasePayment`); each
-  revealed answer in the cluster gets `bonusMultiplier()` (3) times that at finalization
-  (`BonusPayment`); a jury beacon whose value is used gets one fee, the same max (`BeaconPayment`).
+  revealed answer in the cluster gets that x `bonusFactor()` / 10 x K / P more at finalization
+  (`BonusPayment`; `bonusFactor()` is in tenths, default 10, so a round's P bonuses total its K base
+  fees: 2 fees each for Small, 2.67 Medium, 2.1 Large, 2.94 Jumbo); a jury beacon whose value is used gets one fee, the same max (`BeaconPayment`).
   **Committer share:** a round with at least M commits that was never promoted (phase 4 at the
   deadline, or phase 3 with commits >= M) splits its unspent prepay equally among the slots that
   committed, at `settle` (`CommitPayment(aggId, payee, amount)`, one per committed slot; counted in the
@@ -275,8 +283,10 @@ arbiter is one job: its key is `keyOf(oracle, jobId)` = `keccak256(abi.encodePac
 - **Scoring (settlement, `applyOutcomes`):** two scores, quality and timeliness, 0..`cap` (1000), new
   keys start at 500. Timeliness: promoted and revealed +20; promoted, no reveal, round finished -200;
   promoted, no reveal, round failed -500; no commit when the round failed for lack of commits -400
-  (only to a slot that was sent the job, and only if at least half of M committed: a round with
-  fewer commits charges nobody, since that is the request's or a shared outage's fault); committed but not promoted, no change.
+  (only to a slot that was sent the job, and only if at least half of the K seats committed: a round with
+  fewer commits charges nobody, since that is the request's or a shared outage's fault); committed but not promoted, no change;
+  no commit (sent the job) when the round finished with a result -20 (`idle`; small, because commits close early
+  and an honest juror can lose that race; a frozen arbiter is not charged).
   Quality (the revealed answer against the round's median and spread): close +20, off -50, far -200.
   A score that reaches 0 blocks the arbiter for `lockDuration` (24 h) x 2^offenses and restarts it at
   500; one offense is forgiven per `decayPeriod` (90 days); the `maxOffenses`-th (3) block is a
