@@ -9,7 +9,9 @@ name: E2E
 #   RPC_URL                 Base Sepolia RPC endpoint (L4).
 #   E2E_WALLET_PRIVATE_KEY  Dedicated, funded *testnet* wallet key (L4). NEVER a
 #                           mainnet key. Keep in the "e2e" Environment.
-#   AGGREGATOR_ADDRESS      (optional) overrides the default aggregator (L4).
+#   AGGREGATOR_ADDRESS      (optional) overrides the default v1 aggregator (L4). It predates v2
+#                           and only a v1 run reads it: a v2 run takes the dispatch's aggregator
+#                           input, then config.l4.aggregatorAddresses.v2.
 #
 # NOTE: GitHub does not expose secrets to workflows triggered by pull_request
 # from forks. The secret-dependent jobs below are gated to same-repo events.
@@ -51,6 +53,14 @@ on:
         default: ''
       expect_fault_switch:
         description: 'L4, a claim run: the canary fault switch every revealing arbiter must report, off or armed (blank = off). Fault scenarios need armed. See docs/release-runbook.md 3b.'
+        type: string
+        default: ''
+      protocol:
+        description: 'L4: the aggregator protocol, v1 or v2 (blank = config.l4.protocol). On v2 L4 sends drawJury, closeCommits and promote for its own rounds.'
+        type: string
+        default: ''
+      aggregator:
+        description: 'L4: the aggregator address (blank = config.l4.aggregatorAddresses for the protocol; a v1 run reads the AGGREGATOR_ADDRESS secret first). It must speak the protocol, or nothing is sent.'
         type: string
         default: ''
       l4_listing_requests:
@@ -389,6 +399,8 @@ jobs:
           L4_EXPECT_RELEASE: ${{ inputs.expect_release }}
           L4_SCENARIO: ${{ inputs.scenario }}
           L4_EXPECT_FAULT_SWITCH: ${{ inputs.expect_fault_switch }}
+          L4_PROTOCOL: ${{ inputs.protocol }}
+          L4_AGGREGATOR_ADDRESS: ${{ inputs.aggregator }}
         run: |
           if [ -z "$E2E_WALLET_PRIVATE_KEY" ] || [ -z "$RPC_URL" ]; then
             echo "::error::L4 requires RPC_URL and E2E_WALLET_PRIVATE_KEY secrets."

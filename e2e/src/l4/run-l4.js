@@ -6,7 +6,6 @@ const A = require('../assertions');
 const { fetchJustificationJson, justificationRetry } = require('../ipfs');
 const { resolveL4Claim } = require('../scenario-loader');
 const { claimVerdictChecks, revealChecks, revealsAreComplete, abstainChecks, observedRound, settleVector, EXPECTED, VERDICT_BY_SOURCE } = require('./claim-checks');
-const { readReveals } = require('./reveals');
 const { validMassPoints, summarize, metricChecks } = require('./metrics');
 const {
   gasLimitFor,
@@ -20,58 +19,85 @@ const {
   releaseCommit,
   versionChecks,
   pdfInputChecks,
-  requestArgs,
 } = require('./helpers');
 
-// Minimal human-readable ABI for the ETH-funded ReputationAggregator.
-// Matches verdikta-dispatcher/reputationBasedAggregator/contracts/ReputationAggregator.sol
-const AGGREGATOR_ABI = [
-  'function requestAIEvaluationWithApproval(string[] cids, string addendumText, uint256 alpha, uint256 maxOracleFee, uint256 estimatedBaseCost, uint256 maxFeeScaling, uint64 requestedClass) payable returns (bytes32)',
-  'function getEvaluation(bytes32 aggRequestId) view returns (uint256[] scores, string justificationCID, bool exists)',
-  'function isFailed(bytes32 aggRequestId) view returns (bool)',
-  'function maxTotalFee(uint256 requestedMaxOracleFee) view returns (uint256)',
-  'function responseTimeoutSeconds() view returns (uint256)',
-  'function getAggregationStatus(bytes32 aggId) view returns (bool isComplete, bool failed, bool commitPhaseComplete, uint256 commitExpected, uint256 commitReceived, uint256 responseCount, uint256 requiredN, uint256 clusterP, address requester, uint256 startTimestamp)',
-  'event RequestAIEvaluation(bytes32 indexed aggRequestId, string[] cids)',
-  'event NewOracleResponseRecorded(bytes32 requestId, uint256 pollIndex, bytes32 indexed aggRequestId, address operator)',
-];
+const {
+  V1_ABI,
+  resolveProtocol,
+  resolveAggregatorAddress,
+  checkJury,
+  abiFor,
+  assertSpeaks,
+  parseAggId,
+  createClient,
+  revertReason,
+} = require('./aggregator');
+
+// The v1 ABI, as before v2 (tests and tools import it from here).
+const AGGREGATOR_ABI = V1_ABI;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-/** Extract the aggRequestId from a request receipt by parsing RequestAIEvaluation. */
-function parseAggId(contract, receipt) {
-  for (const log of receipt.logs) {
-    try {
-      const parsed = contract.interface.parseLog(log);
-      if (parsed && parsed.name === 'RequestAIEvaluation') return parsed.args.aggRequestId;
-    } catch (_) { /* not from the aggregator */ }
-  }
-  return null;
-}
 
 /**
  * Poll getEvaluation until the result exists, the request fails, or we time out. With
  * `tolerateReadErrors` a read that fails is a poll that saw nothing: a claim's round goes on for
  * up to 15 minutes, and one refused read of a public RPC does not end it. A text scenario's throws.
  */
-async function pollEvaluation(contract, aggId, { pollIntervalMs, timeoutMs, tolerateReadErrors = false }, onTick) {
+async function pollEvaluation(client, aggId, { pollIntervalMs, timeoutMs, tolerateReadErrors = false }, onTick) {
   const deadline = Date.now() + timeoutMs;
   let readError = null;
+  // v2: the poll is what moves the round (it sends the step that is due, aggregator.js), so one
+  // refused read must not end it: an abandoned round is never drawn or promoted, and its prepay stays.
+  const tolerate = tolerateReadErrors || client.protocol === 'v2';
   while (Date.now() < deadline) {
+    let state = null;
     try {
-      const [scores, justificationCID, exists] = await contract.getEvaluation(aggId);
-      if (exists && scores.length > 0) return { status: 'fulfilled', scores, justificationCID };
-      if (await contract.isFailed(aggId)) return { status: 'failed', scores: [], justificationCID: '' };
+      const read = await client.poll(aggId);
+      if (read.status === 'fulfilled') return { status: 'fulfilled', scores: read.scores, justificationCID: read.justificationCID };
+      if (read.status === 'failed') return { status: 'failed', detail: read.detail, scores: [], justificationCID: '' };
+      state = read.state || null;
       readError = null;
     } catch (err) {
-      if (!tolerateReadErrors) throw err;
+      if (!tolerate) throw err;
       readError = err.shortMessage || err.message;
       console.log(chalk.yellow(`[l4]   a read failed: ${readError}`));
     }
     if (onTick) onTick(Math.max(0, deadline - Date.now()));
-    await sleep(Math.min(pollIntervalMs, Math.max(0, deadline - Date.now())));
+    await sleep(Math.min(client.nextPollMs(state, pollIntervalMs), Math.max(0, deadline - Date.now())));
   }
   return { status: 'timeout', scores: [], justificationCID: '', readError };
+}
+
+/** The status line of a poll's end: what it was, and why where the protocol says. */
+function statusDetail(result) {
+  return `status=${result.status}${result.detail && result.detail !== result.status ? ` (${result.detail})` : ''}${result.readError ? `, last read: ${result.readError}` : ''}`;
+}
+
+/** v2: what the request costs and how much of it the wallet's aggregator credit pays. */
+function creditNote({ required, credit }) {
+  if (required === undefined) return '';
+  return `; required=${ethers.formatEther(required)} ETH, credit=${ethers.formatEther(credit)} ETH`;
+}
+
+/** v2: one check per step L4 sent for the round (drawJury, closeCommits, promote): each must have been mined. */
+function stepChecks(client, aggId) {
+  if (!client.stepsOf || !aggId) return [];
+  return client.stepsOf(aggId).map((step) => A.assert(`round.${step.name}`, step.ok, step.detail));
+}
+
+/** The client of a context: the run's, or (a test's context) one made for its aggregator and config. */
+function clientOf(ctx) {
+  if (!ctx.client) {
+    ctx.client = createClient({
+      protocol: ctx.l4.protocol === 'v2' ? 'v2' : 'v1',
+      contract: ctx.aggregator,
+      provider: ctx.provider,
+      wallet: ctx.aggregator.runner,
+      l4: ctx.l4,
+      log: (line) => console.log(chalk.gray(`[l4]   ${line}`)),
+    });
+  }
+  return ctx.client;
 }
 
 /**
@@ -109,17 +135,20 @@ async function justificationChecks(cfg, justificationCID, expect) {
  * selection would revert. A throw means the request did not start. Once it is broadcast this no
  * longer throws, so a round that started always leaves a measurement.
  */
-async function sendClaimRequest({ aggregator, l4 }, scenario, request) {
-  const value = await aggregator.maxTotalFee(l4.fees.maxOracleFee);
-  const args = requestArgs(request, l4.fees, l4.classId);
+async function sendClaimRequest(ctx, scenario, request) {
+  const { aggregator, l4 } = ctx;
+  const client = clientOf(ctx);
+  const payment = await client.value();
+  const { value } = payment;
+  const args = client.args(request);
   let estimate;
   try {
     estimate = await aggregator.requestAIEvaluationWithApproval.estimateGas(...args, { value });
   } catch (err) {
-    throw new Error(`gas estimation failed (${err.shortMessage || err.message}): the request was not sent`);
+    throw new Error(`gas estimation failed (${revertReason(err)}): the request was not sent`);
   }
   const gasLimit = gasLimitFor(estimate, l4.gasLimit);
-  console.log(chalk.gray(`[l4] ${scenario.id}: submitting ${args[0].length} CID(s) (value=${ethers.formatEther(value)} ETH, gasLimit=${gasLimit}, estimate=${estimate})…`));
+  console.log(chalk.gray(`[l4] ${scenario.id}: submitting ${args[0].length} CID(s) (value=${ethers.formatEther(value)} ETH${creditNote(payment)}, gasLimit=${gasLimit}, estimate=${estimate})…`));
   const tx = await aggregator.requestAIEvaluationWithApproval(...args, { value, gasLimit });
   try {
     const receipt = await tx.wait(1);
@@ -149,7 +178,8 @@ async function sendClaimRequest({ aggregator, l4 }, scenario, request) {
  * @returns {Promise<{ checks: Array, round: object|null, vector: number[]|null }>}
  */
 async function verdictRound(ctx, scenario, request, { kind, statementCid = null, timeoutMs, expectedClass }) {
-  const { cfg, provider, aggregator, l4, expect, opts, faultSwitch } = ctx;
+  const { cfg, l4, expect, opts, faultSwitch } = ctx;
+  const client = clientOf(ctx);
   const start = Date.now();
   const expected = EXPECTED[kind];
   let aggId = null;
@@ -162,11 +192,12 @@ async function verdictRound(ctx, scenario, request, { kind, statementCid = null,
   if (!sent.aggId) return { checks, round: unfinished(), vector: null };
 
   console.log(chalk.gray(`[l4] ${scenario.id}: aggId=${sent.aggId}, polling getEvaluation…`));
-  const result = await pollEvaluation(aggregator, sent.aggId, {
-    pollIntervalMs: l4.pollIntervalMs, timeoutMs: timeoutMs || l4.timeoutMs, tolerateReadErrors: true,
+  const result = await pollEvaluation(client, sent.aggId, {
+    pollIntervalMs: l4.pollIntervalMs, timeoutMs: timeoutMs || client.roundTimeoutMs(), tolerateReadErrors: true,
   }, (remainMs) => console.log(chalk.gray(`[l4]   waiting… ${Math.round(remainMs / 1000)}s left`)));
   const latencyMs = Date.now() - start;
-  checks.push(A.assert('evaluation.fulfilled', result.status === 'fulfilled', `status=${result.status}${result.readError ? `, last read: ${result.readError}` : ''}`));
+  checks.push(...stepChecks(client, sent.aggId));
+  checks.push(A.assert('evaluation.fulfilled', result.status === 'fulfilled', statusDetail(result)));
   if (result.status !== 'fulfilled') return { checks, round: unfinished(), vector: null };
 
   const vector = [...result.scores].map(Number);
@@ -177,7 +208,7 @@ async function verdictRound(ctx, scenario, request, { kind, statementCid = null,
       scoreSumTarget: cfg.tolerances.scoreSumTarget,
       scoreSumSlack: cfg.tolerances.scoreSumSlack,
     }));
-    const { reveals, responseCount, error } = await readReveals(provider, aggregator, sent.aggId, sent.block);
+    const { reveals, responseCount, error } = await client.readReveals(sent.aggId, sent.block);
     const { checks: jChecks, reports } = await justificationChecks(cfg, reveals.map((r) => r.cid).join(','), expect);
     const combinedCids = splitJustificationCids(result.justificationCID);
     checks.push(...jChecks);
@@ -214,26 +245,36 @@ async function verdictRound(ctx, scenario, request, { kind, statementCid = null,
   }
 }
 
-/** Watch for a commit or a verdict until `watchMs` is up. A round already gone to either ends the watch: the answer is known. */
-async function watchRound(aggregator, aggId, { pollIntervalMs, watchMs }) {
+/**
+ * Watch for a commit or a verdict until `watchMs` is up. A round already gone to either ends the watch:
+ * the answer is known. v2: the watch draws the jury too (nothing is sent to an arbiter before the draw),
+ * and says whether it was drawn: no commit from a jury never drawn proves nothing.
+ */
+async function watchRound(client, aggId, { pollIntervalMs, watchMs }) {
   const end = Date.now() + watchMs;
   let status = 'timeout';
   let commitReceived = null;
+  let drawn;
+  let state = null;
   for (;;) {
     try {
-      const read = await aggregator.getAggregationStatus(aggId);
-      commitReceived = Number(read.commitReceived);
-      const [scores, , exists] = await aggregator.getEvaluation(aggId);
-      if (exists && scores.length > 0) status = 'fulfilled';
-      else if (read.failed) status = 'failed';
+      const read = await client.watch(aggId);
+      ({ status, commitReceived, drawn } = read);
+      state = read.state || null;
     } catch (err) {
       commitReceived = null;
       console.log(chalk.yellow(`[l4]   the round's status could not be read: ${err.shortMessage || err.message}`));
     }
     const left = end - Date.now();
-    if (commitReceived > 0 || status !== 'timeout' || left <= 0) return { status, commitReceived };
-    await sleep(Math.min(pollIntervalMs, left));
+    if (commitReceived > 0 || status !== 'timeout' || left <= 0) return { status, commitReceived, drawn };
+    await sleep(Math.min(client.nextPollMs(state, pollIntervalMs), left));
   }
+}
+
+/** v2: an abstention counts only from a jury that was drawn (watchRound). v1 draws at the request. */
+function drawnChecks(client, watched, prefix) {
+  if (client.protocol !== 'v2') return [];
+  return [A.assert(`${prefix}.juryDrawn`, watched.drawn === true, watched.drawn ? 'the jury was drawn' : 'no jury was drawn: nobody was asked, so no commit proves nothing')];
 }
 
 /**
@@ -242,21 +283,23 @@ async function watchRound(aggregator, aggId, { pollIntervalMs, watchMs }) {
  * must settle, each ruling out another reason for the silence (scenario-loader.js).
  */
 async function abstainRound(ctx, scenario) {
-  const { aggregator, l4 } = ctx;
+  const { l4 } = ctx;
+  const client = clientOf(ctx);
   const watchMs = scenario.watchSeconds * 1000;
   const sent = await sendClaimRequest(ctx, scenario, scenario);
   const checks = [...sent.checks];
   const rounds = [];
   if (!sent.aggId) return { checks };
   console.log(chalk.gray(`[l4] ${scenario.id}: aggId=${sent.aggId}, watching ${scenario.watchSeconds}s for a commit, which must not come…`));
-  const watched = await watchRound(aggregator, sent.aggId, { pollIntervalMs: l4.pollIntervalMs, watchMs });
-  checks.push(...abstainChecks(watched));
-  // A finalize applies the timeliness penalty to each polled oracle (§12): an owner's call, not this run's.
-  console.log(chalk.gray(`[l4] ${scenario.id}: left unfinalized. Once responseTimeoutSeconds has passed, anyone can reclaim the prepay, at a cost to the polled oracles' reputations: cast send ${l4.aggregatorAddress} 'finalizeEvaluationTimeout(bytes32)' ${sent.aggId}`));
+  const watched = await watchRound(client, sent.aggId, { pollIntervalMs: l4.pollIntervalMs, watchMs });
+  checks.push(...stepChecks(client, sent.aggId));
+  checks.push(...abstainChecks(watched), ...drawnChecks(client, watched, 'claim'));
+  // v1: a finalize applies the timeliness penalty to each polled oracle (§12): an owner's call, not this run's.
+  console.log(chalk.gray(`[l4] ${scenario.id}: ${client.leftOpenHint(sent.aggId)}`));
   for (const control of scenario.controls) {
     const prefix = `control.${control.kind}`;
     try {
-      const { checks: seen, round } = await verdictRound(ctx, scenario, control, { kind: control.kind, timeoutMs: watchMs });
+      const { checks: seen, round } = await verdictRound(ctx, scenario, control, { kind: control.kind, timeoutMs: client.controlTimeoutMs(watchMs) });
       checks.push(...seen.map((check) => ({ ...check, name: `${prefix}.${check.name}` })));
       rounds.push(round);
     } catch (err) {
@@ -321,9 +364,11 @@ async function runClaimScenario(ctx, scenario) {
  */
 async function textRound(ctx, scenario, { strictEstimate = false, timeoutMs = null } = {}) {
   const { cfg, aggregator, l4, expect, opts } = ctx;
+  const client = clientOf(ctx);
   const start = Date.now();
-  const value = await aggregator.maxTotalFee(l4.fees.maxOracleFee);
-  const args = requestArgs(scenario, l4.fees, l4.classId);
+  const payment = await client.value();
+  const { value } = payment;
+  const args = client.args(scenario);
 
   // Estimate rather than trust config.l4.gasLimit: selection cost grows with
   // the registry, and an out-of-gas request still pays for the whole limit.
@@ -333,11 +378,13 @@ async function textRound(ctx, scenario, { strictEstimate = false, timeoutMs = nu
   } catch (err) {
     // A claim's request is not sent on a guess: a failed estimate here means selection
     // would revert (no job in the class at this fee), and a reverted request still pays gas.
-    if (strictEstimate || isCanaryOnly(scenario)) throw new Error(`gas estimation failed (${err.shortMessage || err.message}): the request was not sent`);
-    console.log(chalk.yellow(`[l4] ${scenario.id}: gas estimation failed (${err.shortMessage || err.message}); using configured gasLimit=${l4.gasLimit}`));
+    // v2: the request selects nobody, so its estimate fails only where the transaction would (a jury the
+    // aggregator refuses, too little payment, a paused aggregator): never sent on a guess either.
+    if (strictEstimate || isCanaryOnly(scenario) || client.protocol === 'v2') throw new Error(`gas estimation failed (${revertReason(err)}): the request was not sent`);
+    console.log(chalk.yellow(`[l4] ${scenario.id}: gas estimation failed (${revertReason(err)}); using configured gasLimit=${l4.gasLimit}`));
   }
   const gasLimit = gasLimitFor(estimate, l4.gasLimit);
-  console.log(chalk.gray(`[l4] ${scenario.id}: submitting ${args[0].length} CID(s) (value=${ethers.formatEther(value)} ETH, gasLimit=${gasLimit}${estimate === null ? '' : `, estimate=${estimate}`})…`));
+  console.log(chalk.gray(`[l4] ${scenario.id}: submitting ${args[0].length} CID(s) (value=${ethers.formatEther(value)} ETH${creditNote(payment)}, gasLimit=${gasLimit}${estimate === null ? '' : `, estimate=${estimate}`})…`));
 
   const tx = await aggregator.requestAIEvaluationWithApproval(...args, { value, gasLimit });
   const receipt = await tx.wait(1);
@@ -349,11 +396,12 @@ async function textRound(ctx, scenario, { strictEstimate = false, timeoutMs = nu
   if (!aggId) return checks;
 
   console.log(chalk.gray(`[l4] ${scenario.id}: aggId=${aggId}, polling getEvaluation…`));
-  const result = await pollEvaluation(aggregator, aggId, {
-    pollIntervalMs: l4.pollIntervalMs, timeoutMs: timeoutMs || l4.timeoutMs,
+  const result = await pollEvaluation(client, aggId, {
+    pollIntervalMs: l4.pollIntervalMs, timeoutMs: timeoutMs || client.roundTimeoutMs(),
   }, (remainMs) => console.log(chalk.gray(`[l4]   waiting… ${Math.round(remainMs / 1000)}s left`)));
 
-  checks.push(A.assert('evaluation.fulfilled', result.status === 'fulfilled', `status=${result.status}`));
+  checks.push(...stepChecks(client, aggId));
+  checks.push(A.assert('evaluation.fulfilled', result.status === 'fulfilled', statusDetail(result)));
   if (result.status !== 'fulfilled') return checks;
 
   checks.push(...A.structuralScoreAssertions(result.scores, {
@@ -384,20 +432,22 @@ async function textRound(ctx, scenario, { strictEstimate = false, timeoutMs = nu
  * @returns {Promise<Array>} the checks
  */
 async function noCommitRound(ctx, scenario) {
-  const { aggregator, l4 } = ctx;
+  const { l4 } = ctx;
+  const client = clientOf(ctx);
   const watchMs = scenario.watchSeconds * 1000;
   const sent = await sendClaimRequest(ctx, scenario, scenario);
   const checks = [...sent.checks];
   if (!sent.aggId) return checks;
   console.log(chalk.gray(`[l4] ${scenario.id}: aggId=${sent.aggId}, watching ${scenario.watchSeconds}s for a commit, which must not come…`));
-  const watched = await watchRound(aggregator, sent.aggId, { pollIntervalMs: l4.pollIntervalMs, watchMs });
-  checks.push(...abstainChecks(watched, 'round'));
-  console.log(chalk.gray(`[l4] ${scenario.id}: left unfinalized. Once responseTimeoutSeconds has passed, anyone can reclaim the prepay, at a cost to the polled oracles' reputations: cast send ${l4.aggregatorAddress} 'finalizeEvaluationTimeout(bytes32)' ${sent.aggId}`));
+  const watched = await watchRound(client, sent.aggId, { pollIntervalMs: l4.pollIntervalMs, watchMs });
+  checks.push(...stepChecks(client, sent.aggId));
+  checks.push(...abstainChecks(watched, 'round'), ...drawnChecks(client, watched, 'round'));
+  console.log(chalk.gray(`[l4] ${scenario.id}: ${client.leftOpenHint(sent.aggId)}`));
 
   const control = scenario.controlRequest;
   const prefix = `control.${control.id}`;
   try {
-    const seen = await textRound(ctx, control, { strictEstimate: true, timeoutMs: watchMs });
+    const seen = await textRound(ctx, control, { strictEstimate: true, timeoutMs: client.controlTimeoutMs(watchMs) });
     checks.push(...seen.map((check) => ({ ...check, name: `${prefix}.${check.name}` })));
   } catch (err) {
     checks.push(A.assert(`${prefix}.started`, false, err.message));
@@ -412,20 +462,30 @@ function buildL4Config(cfg, scenarios, opts = {}) {
   const classId = resolveRunClass({ cli: opts.classId, env: process.env.L4_CLASS_ID, config: l4.classId, scenarios });
   assertVersionsNamed(scenarios, opts);
   const faultSwitch = resolveFaultSwitch(scenarios, opts);
+  // The protocol and a v2 request's jury are config: wrong ones stop here too, before any RPC call.
+  const protocol = resolveProtocol({ cli: opts.protocol, env: process.env.L4_PROTOCOL, config: l4.protocol });
+  const jury = protocol === 'v2' ? checkJury(l4.jury) : undefined;
+  if (protocol === 'v2' && faultSwitch && faultSwitch.ea === 'armed') {
+    // external-adapter/src/canaryFault/measure.js reads a v1 request from the v1 aggregator: on v2 it
+    // refuses every request, so an armed run could only fail its own checks after spending its fees.
+    throw new Error('Refused: the canary fault switch measures a v1 request (external-adapter/src/canaryFault), so an armed run cannot pass on v2 yet. Run it with --protocol v1, or without --expect-fault-switch armed.');
+  }
   const rpcUrl = process.env.RPC_URL || l4.rpcUrl;
-  const aggregatorAddress = process.env.AGGREGATOR_ADDRESS || l4.aggregatorAddress;
+  const aggregatorAddress = resolveAggregatorAddress({
+    cli: opts.aggregator, input: process.env.L4_AGGREGATOR_ADDRESS, secret: process.env.AGGREGATOR_ADDRESS, l4, protocol,
+  });
   const privateKey = process.env.E2E_WALLET_PRIVATE_KEY;
   if (!rpcUrl) throw new Error('L4 requires an RPC URL (set RPC_URL or config.l4.rpcUrl).');
-  if (!aggregatorAddress) throw new Error('L4 requires an aggregator address (set AGGREGATOR_ADDRESS or config.l4.aggregatorAddress).');
+  if (!aggregatorAddress) throw new Error(`L4 requires an aggregator address (set --aggregator, L4_AGGREGATOR_ADDRESS${protocol === 'v1' ? ', AGGREGATOR_ADDRESS' : ''} or config.l4.aggregatorAddresses.${protocol}).`);
   if (!privateKey) throw new Error('L4 requires a funded test wallet (set E2E_WALLET_PRIVATE_KEY — use a dedicated testnet key).');
-  return { ...l4, classId, rpcUrl, aggregatorAddress, privateKey, faultSwitch };
+  return { ...l4, protocol, jury, classId, rpcUrl, aggregatorAddress, privateKey, faultSwitch };
 }
 
 /**
  * Run the L4 (live testnet) suite.
  * @param {object} cfg - merged config (must include cfg.l4)
  * @param {Array} scenarios
- * @param {object} opts - { reporter, assertWinner, classId?, expectCommon?, expectRelease? }
+ * @param {object} opts - { reporter, assertWinner, classId?, protocol?, aggregator?, expectCommon?, expectRelease? }
  */
 async function runL4(cfg, selected, opts) {
   const { reporter } = opts;
@@ -434,13 +494,23 @@ async function runL4(cfg, selected, opts) {
   const expect = { expectCommon: opts.expectCommon, expectRelease: opts.expectRelease };
 
   const provider = new ethers.JsonRpcProvider(l4.rpcUrl);
+  // v2: a round is three transactions of L4's (request, draw, promote), each waited for. ethers looks
+  // for a receipt every 4 s by default, which on Base's 200 ms blocks would add seconds to every round
+  // L4 times, and eat into the requester's 30 s draw priority.
+  if (l4.protocol === 'v2') provider.pollingInterval = 1000;
   const wallet = new ethers.Wallet(l4.privateKey, provider);
-  const aggregator = new ethers.Contract(l4.aggregatorAddress, AGGREGATOR_ABI, wallet);
+  const aggregator = new ethers.Contract(l4.aggregatorAddress, abiFor(l4.protocol), wallet);
+  const client = createClient({
+    protocol: l4.protocol, contract: aggregator, provider, wallet, l4,
+    log: (line) => console.log(chalk.gray(`[l4]   ${line}`)),
+  });
 
   const net = await provider.getNetwork();
   assertCanaryChain(scenarios, net.chainId);
+  // The address must speak the protocol named: nothing is sent to the other one's aggregator.
+  await assertSpeaks(aggregator, l4.protocol, l4);
   const balance = await provider.getBalance(wallet.address);
-  console.log(chalk.gray(`[l4] network=${l4.network} chainId=${net.chainId} aggregator=${l4.aggregatorAddress} classId=${l4.classId}`));
+  console.log(chalk.gray(`[l4] network=${l4.network} chainId=${net.chainId} protocol=${l4.protocol} aggregator=${l4.aggregatorAddress} classId=${l4.classId}`));
   if (expect.expectCommon || expect.expectRelease) {
     console.log(chalk.gray(`[l4] expecting every revealing arbiter to report`
       + `${expect.expectCommon ? ` @verdikta/common=${expect.expectCommon}` : ''}`
@@ -450,11 +520,11 @@ async function runL4(cfg, selected, opts) {
   if (scenarios.some(isCanaryOnly)) {
     // Measured, not gated: it only says when anyone may force-finalize a stuck request, and §11
     // wants a canary to pass before the timeout changes as well as after. G2 reads this line.
-    const timeout = await aggregator.responseTimeoutSeconds().catch(() => 'unreadable');
-    console.log(chalk.gray(`[l4] aggregator responseTimeoutSeconds=${timeout} (design §11: 900 once G2 has set it)`));
+    // v2 has no aggregator timeout: the request names its jury's.
+    console.log(chalk.gray(`[l4] ${await client.describeTimeout()}`));
   }
 
-  const claimContext = { cfg, provider, aggregator, l4, expect, opts, faultSwitch: l4.faultSwitch };
+  const claimContext = { cfg, provider, aggregator, client, l4, expect, opts, faultSwitch: l4.faultSwitch };
   const claimRounds = [];
   const claimDisputes = [];
 
@@ -484,6 +554,9 @@ async function runL4(cfg, selected, opts) {
   if (scenarios.some((s) => s.suite === 'l4-claim')) {
     reporter.addCase({ id: 'claim-l4-metrics', mode: 'l4', durationMs: 0, checks: metricChecks(summarize(claimRounds, claimDisputes)) });
   }
+
+  // v2: this run's rounds that are not settled yet, with the command that settles each. None is sent.
+  await client.unsettled().catch((err) => console.log(chalk.yellow(`[l4] the rounds could not be listed: ${err.shortMessage || err.message}`)));
 }
 
 module.exports = { runL4, AGGREGATOR_ABI, justificationChecks, verdictRound };

@@ -513,7 +513,10 @@ version (`--class-id 5555 --expect-common <ver> --expect-release <sha>`, or the
 `e2e.yml` dispatch inputs), and only then mainnet arbiters are upgraded. See
 `docs/release-runbook.md` §3b. L4's claim scenarios (`claim-l4-*`, `e2e/README.md`)
 run on class 5555 and nothing else: nothing on an arbiter stops a claim on another
-class, so L4 refuses it, with no `--class-id` too, before anything is sent. The nightly
+class, so L4 refuses it, with no `--class-id` too, before anything is sent. L4 speaks v1 and v2
+(`config.l4.protocol`, `v2` on this branch): on v2 the request only escrows, so L4 sends
+`drawJury`, `closeCommits` and `promote` for its own rounds, and an aggregator that does not answer
+the protocol named is refused (`e2e/README.md`, "The two protocols"). The nightly
 holds none of them and stays on class 128. A change to what the providers are sent
 has manual scenarios of its own for that step, each named when it applies:
 `bounty-171-replay` (images), `link-canary` (web tools), `pdf-canary` (a PDF whose
