@@ -1,7 +1,7 @@
 // Review 2026-12-01: a Chainlink direct-request job handles one request at a time, so with a
 // synchronous bridge call a reveal waited behind any commit evaluation of the same job. Commits are
 // now answered "pending" and the run resumed when the evaluation is done (services/asyncRuns.js).
-const { createAsyncRuns, resumeUrl, maxConcurrentFromEnv, maxQueueWaitFromEnv, maxQueuedFromEnv, maxEvaluationFromEnv } = require('../../services/asyncRuns');
+const { createAsyncRuns, resumeUrl, maxConcurrentFromEnv, maxQueueWaitFromEnv, maxQueuedFromEnv, maxEvaluationFromEnv, maxRoundEvaluationFromEnv } = require('../../services/asyncRuns');
 
 const TASK = '0b7f6d0c-9d1e-4a55-9c3e-3a6f3b0c1d2e';
 const URL_OK = `http://localhost:6688/v2/resume/${TASK}`;
@@ -194,6 +194,51 @@ describe('a deferred commit', () => {
     expect(maxEvaluationFromEnv({ EA_MAX_EVALUATION_MS: '0' })).toBe(0);
     expect(maxEvaluationFromEnv({ EA_MAX_EVALUATION_MS: '120000' })).toBe(120_000);
     expect(maxEvaluationFromEnv({ EA_MAX_EVALUATION_MS: 'never' })).toBe(900_000);
+  });
+
+  // Dispatcher TODO item 16: a ceiling raised alone must not be cut by this limit.
+  it('a request that carries its round\'s deadline may take CODE_REVIEW_MAX_DEADLINE_MS (7,140 s by default) plus the commit reserve and a minute; one without keeps EA_MAX_EVALUATION_MS; 0 stays no limit', () => {
+    expect(maxEvaluationFromEnv({ CODE_REVIEW_MAX_DEADLINE_MS: '3000000' })).toBe(900_000);
+    expect(maxRoundEvaluationFromEnv({})).toBe(7_260_000);
+    expect(maxRoundEvaluationFromEnv({ CODE_REVIEW_MAX_DEADLINE_MS: '780000' })).toBe(900_000);
+    expect(maxRoundEvaluationFromEnv({ CODE_REVIEW_MAX_DEADLINE_MS: '3000000' })).toBe(3_120_000);
+    expect(maxRoundEvaluationFromEnv({ CODE_REVIEW_MAX_DEADLINE_MS: '3000000', EA_MAX_EVALUATION_MS: '5000000' })).toBe(5_000_000);
+    expect(maxRoundEvaluationFromEnv({ CODE_REVIEW_MAX_DEADLINE_MS: '3000000', EA_MAX_EVALUATION_MS: '0' })).toBe(0);
+    expect(maxRoundEvaluationFromEnv({ CODE_REVIEW_MAX_DEADLINE_MS: 'long' })).toBe(7_260_000);
+  });
+
+  it('a long round: the evaluation is not given up at EA_MAX_EVALUATION_MS, only at the round\'s deadline or the long limit', async () => {
+    let clock = 1_800_000_000_000;
+    let release;
+    const { runs, patches } = harness({ maxConcurrent: 1, maxEvaluationMs: 40, maxRoundEvaluationMs: 5_000, now: () => clock,
+      evaluate: () => new Promise((r) => { release = () => r({ statusCode: 200, data: 'late but in time' }); }) });
+    runs.defer(commit({ id: 'review', data: { cid: '1:QmQuestion,QmWork', aggId: '0x07', request: { deadline: 1_800_007_200 } } }));
+    await new Promise((r) => setTimeout(r, 120)); await settle();
+    expect(patches).toHaveLength(0);                       // past the 40 ms limit, and still running
+    release(); await settle();
+    expect(patches[0].body).toEqual({ value: { statusCode: 200, data: 'late but in time' } });
+    expect(runs.stats()).toMatchObject({ timedOut: 0, resumed: 1 });
+  });
+
+  it('the round\'s deadline, when the request carries one, ends an evaluation before the limit does; the handler is told it and that the commit is deferred', async () => {
+    let clock = 1_800_000_000_000;
+    const seen = [];
+    const { runs, patches } = harness({ maxConcurrent: 2, maxEvaluationMs: 900_000, now: () => clock,
+      evaluate: (body, options) => new Promise((r) => {
+        seen.push([body.id, options.deadlineAt, options.deferred, options.receivedAt]);
+        if (body.id !== 'stuck') r({ statusCode: 200, data: body.id });
+      }) });
+    const withDeadline = (id, seconds) => commit({ id, data: { cid: '1:QmQuestion,QmWork', aggId: '0x07', request: { deadline: seconds } } });
+    runs.defer(withDeadline('long', 1_800_007_200));     // a two-hour round: downloads keep the 900 s limit
+    runs.defer(withDeadline('short', 1_800_000_300));    // 300 s left: the round's deadline comes first
+    await settle();
+    expect(seen).toEqual([['long', clock + 900_000, true, clock], ['short', 1_800_000_300_000, true, clock]]);
+    expect(patches.map((p) => p.body)).toEqual([{ value: { statusCode: 200, data: 'long' } }, { value: { statusCode: 200, data: 'short' } }]);
+    clock += 1000;
+    runs.defer(withDeadline('stuck', 1_800_000_001));    // its round ends now: given up at once
+    await new Promise((r) => setTimeout(r, 50)); await settle();
+    expect(patches[2].body).toEqual({ error: 'The evaluation took too long' });
+    expect(runs.stats()).toMatchObject({ running: 0, timedOut: 1 });
   });
 });
 

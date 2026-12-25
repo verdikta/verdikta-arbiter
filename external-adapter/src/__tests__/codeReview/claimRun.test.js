@@ -87,6 +87,25 @@ describe('the time told', () => {
     expect(ai.state.calls[0].codeReview.deadlineMs).toBe(780000);
     expect(result.scores).toEqual(R.juryScores());
   });
+
+  // Dispatcher TODO item 16: a long round's deadline leaves more than the runner's and the AI Node's
+  // requests take. Each is told the most its own schema allows; the adapter still waits to its deadline.
+  it('a long round\'s deadline: the runner is told 900 s at most and the AI Node 840 s at most', async () => {
+    t = 1000;
+    runner.state.answer = (body) => { t = 301000; return R.definitive(body); };
+    const result = await runClaim(contextFor(), options({ deadline: createDeadline({ receivedAt: 0, deadlineMs: 3000000, now: () => t }) }));
+    expect(runner.state.runs[0].deadline).toBe(900000);
+    expect(ai.state.calls[0].codeReview.deadlineMs).toBe(840000);
+    expect(result.scores).toEqual(R.juryScores());
+  });
+
+  it('and what is left, once it is less than those', async () => {
+    t = 2200000;
+    runner.state.answer = (body) => { t = 2500000; return R.definitive(body); };
+    await runClaim(contextFor(), options({ deadline: createDeadline({ receivedAt: 0, deadlineMs: 3000000, now: () => t }) }));
+    expect(runner.state.runs[0].deadline).toBe(800000);
+    expect(ai.state.calls[0].codeReview.deadlineMs).toBe(500000);
+  });
 });
 
 describe('the juror floor, before every AI call', () => {

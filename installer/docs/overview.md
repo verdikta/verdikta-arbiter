@@ -108,7 +108,7 @@ observationSource = """
     decode_log   [type="ethabidecodelog" ...]          # OracleRequest
     decode_cbor  [type="cborparse" data="$(decode_log.data)"]
     fetch        [type="bridge" name="verdikta-ai"
-                  requestData="{\\"id\\": $(jobSpec.externalJobID), \\"data\\": {\\"cid\\": $(decode_cbor.cid), \\"aggId\\": $(decode_cbor.aggId)}}"]
+                  requestData="{\\"id\\": $(jobSpec.externalJobID), \\"data\\": {\\"cid\\": $(decode_cbor.cid), \\"aggId\\": $(decode_cbor.aggId), \\"request\\": $(decode_cbor)}}"]
     parse_scores [type="jsonparse" path="data,aggregatedScore" data="$(fetch)"]
     parse_cid    [type="jsonparse" path="data,justificationCid" data="$(fetch)"]
     encode_data  [type="ethabiencode" abi="(bytes32 requestId, uint256[] value, string cid)" ...]

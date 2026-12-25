@@ -33,7 +33,10 @@
 #                      task (a reveal) still lands.
 #              health  the health job (chainlink-node/healthJobSpec) against a stand-in keeper: what
 #                      the node sends the adapter as `head`, and its rotateChain on chain.
-#              Both also run at the end of the default run.
+#              deadline  a commit that takes longer than maxTaskDuration, the bridge timeout and
+#                      MaxRunDuration: its suspended run is still resumed; and the round's deadline
+#                      (a CBOR parameter since 2026-12-24) reaches the adapter, with or without it.
+#              All three also run at the end of the default run.
 #   JOB_TIMEOUTS_HOSTNET=1   the node uses the host's network and reaches the adapter stand-in, anvil
 #              and Postgres on 127.0.0.1. For a host whose firewall drops traffic from Docker's
 #              bridge to the host (the default run needs the node to reach host.docker.internal).
@@ -406,11 +409,17 @@ def cbor_text(s):
     assert len(b) < 256
     return bytes([0x78, len(b)]) + b
 
-def emit_request(contract, ext, agg='agg1', refused=False):
+def emit_request(contract, ext, agg='agg1', refused=False, deadline=None, extra=None):
     """A real request: the consumer pays through LINK's transferAndCall, and the operator admits it
-    (or, refused=True, is expected to revert) and logs OracleRequest for the job named by ext."""
+    (or, refused=True, is expected to revert) and logs OracleRequest for the job named by ext.
+    deadline: the round's deadline (unix seconds) as the v2 aggregator sends it since 2026-12-24, the
+    last CBOR parameter, a 4-byte unsigned integer."""
     spec_id = '0x' + ext.replace('-', '').encode().hex()
-    cbor = (cbor_text('cid') + cbor_text('QmIntegration') + cbor_text('aggId') + cbor_text(agg)).hex()
+    tail = b'' if deadline is None else cbor_text('deadline') + bytes([0x1a]) + int(deadline).to_bytes(4, 'big')
+    for k, v in (extra or {}).items():
+        if v is not None:
+            tail += cbor_text(k) + cbor_text(v)
+    cbor = (cbor_text('cid') + cbor_text('QmIntegration') + cbor_text('aggId') + cbor_text(agg) + tail).hex()
     CHAIN['nonce'] += 1
     args = (CHAIN['consumer'], 'request(address,uint256,bytes32,uint256,bytes)', contract, '0', spec_id, str(CHAIN['nonce']), '0x' + cbor)
     if refused:
@@ -497,6 +506,8 @@ def main():
             async_section(n, '/n', contract)
         if 'health' in ONLY:
             health_section(n, '/n')
+        if 'deadline' in ONLY:
+            deadline_section(contract)
         return
 
     print('\n== the 10 m default, and a config change at a restart ==')
@@ -746,6 +757,7 @@ def main():
     # the last two sections of the default run; JOB_TIMEOUTS_ONLY runs them alone
     async_section(a, '/a', contract)
     health_section(a, '/a')
+    deadline_section(contract)
 
 def at(path, agg):
     return answers(path, agg)[0]['at']
@@ -821,6 +833,54 @@ def async_section(node, path, contract):
        f'fulfillments {had} -> {fulfillments()}')
     ok('the slow commit lands when it is done', wait_fulfillments(had + 2, 120) >= had + 2, f'fulfillments {had} -> {fulfillments()}')
     FakeEA.delay.pop(path, None)
+
+def deadline_section(contract):
+    """A round longer than the job's limits (dispatcher TODO item 16). A commit is answered "pending"
+    and its run is suspended; measured here: a suspended run is not cut by the job's maxTaskDuration,
+    by the bridge timeout or by the node's MaxRunDuration, so those limits bound the bridge call and
+    not the evaluation, and the adapter's own deadline is what ends one. And the round's deadline,
+    which the aggregator sends as a CBOR parameter, reaches the adapter as a number; a request from
+    an aggregator that sends none is served as before."""
+    print('\n== a suspended run outlives every limit of the job and the node; the deadline reaches the adapter ==')
+    WORK = 45
+    s = Node('s', render_config(max_run='15s'))
+    s.add_bridge('verdikta-ai', EA_URL + '/s')
+    if not HOSTNET:
+        FakeEA.resume_base['/s'] = s.url
+    ok('the node runs 15 s at most', s.effective() == '15s', s.effective())
+    job = s.add_job(render_job(s, 31, contract, '8s', '8s'))
+    ext = job['attributes']['externalJobID']
+    FakeEA.pending.add('/s')
+    FakeEA.delay['/s'] = WORK
+    had = fulfillments()
+    due = int(time.time()) + 3600
+    emit_request(contract, ext, 'longRound', deadline=due)
+    ok('the request reaches the adapter', wait_answer('/s', 'longRound', 120))
+    data = answers('/s', 'longRound')[0]['body'].get('data', {}) if answers('/s', 'longRound') else {}
+    print(f'  measured: the adapter is sent {json.dumps(data)}')
+    ok('with the deadline, as a number, among the request\'s own parameters', data.get('request', {}).get('deadline') == due, json.dumps(data))
+    ok('and the cid and the round id as before', data.get('cid') == 'QmIntegration' and data.get('aggId') == 'longRound', json.dumps(data))
+    ok(f'the run is resumed {WORK} s later: past maxTaskDuration 8 s, the bridge timeout 8 s and MaxRunDuration 15 s',
+       wait_fulfillments(had + 1, WORK + 90) >= had + 1, f'fulfillments {had} -> {fulfillments()}; {json.dumps([r for r in resumes if r["agg"] == "longRound"])[:300]}')
+    mine = [r for r in resumes if r['agg'] == 'longRound']
+    ok('the node accepts the resume', len(mine) == 1 and mine[0]['status'] == 200, json.dumps(mine)[:300])
+    FakeEA.delay['/s'] = 5     # not at once: a resume can reach the node before it has stored the suspended run
+    had = fulfillments()
+    emit_request(contract, ext, 'noDeadline')
+    ok('a request without a deadline reaches the adapter', wait_answer('/s', 'noDeadline', 120))
+    data = answers('/s', 'noDeadline')[0]['body'].get('data', {}) if answers('/s', 'noDeadline') else {}
+    ok('with no deadline in it', 'deadline' not in data.get('request', {}) and data.get('aggId') == 'noDeadline', json.dumps(data))
+    ok('and its answer lands on chain', wait_fulfillments(had + 1, 120) >= had + 1, f'fulfillments {had} -> {fulfillments()}')
+    # A requester's own parameters stay inside data.request: one named healthKey does not make the
+    # commit a health call (the adapter tells a health call by data.healthKey).
+    had = fulfillments()
+    emit_request(contract, ext, 'extraKeys', extra={'healthKey': '0x' + '5e' * 32})
+    ok('a request with a parameter named healthKey reaches the adapter', wait_answer('/s', 'extraKeys', 120))
+    data = answers('/s', 'extraKeys')[0]['body'].get('data', {}) if answers('/s', 'extraKeys') else {}
+    ok('as a commit: healthKey is not beside the cid', 'healthKey' not in data and data.get('request', {}).get('healthKey') == '0x' + '5e' * 32, json.dumps(data))
+    ok('and its answer lands on chain', wait_fulfillments(had + 1, 120) >= had + 1, f'fulfillments {had} -> {fulfillments()}')
+    FakeEA.pending.discard('/s')
+    FakeEA.delay.pop('/s', None)
 
 def health_section(node, path):
     """The health job on the real node (review 2026-12-01, the finding that froze every arbiter):

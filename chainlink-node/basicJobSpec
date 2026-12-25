@@ -25,7 +25,7 @@ observationSource = """
                      headers="[\\\"Authorization\\\", \\\"Bearer {EA_API_TOKEN}\\\"]"
                      timeout="840s"
                      async="true"
-                     requestData="{\\"id\\": $(jobSpec.externalJobID), \\"data\\": {\\"cid\\": $(decode_cbor.cid), \\"aggId\\": $(decode_cbor.aggId)}}"]
+                     requestData="{\\"id\\": $(jobSpec.externalJobID), \\"data\\": {\\"cid\\": $(decode_cbor.cid), \\"aggId\\": $(decode_cbor.aggId), \\"request\\": $(decode_cbor)}}"]
     
 
 parse_scores [type="jsonparse" path="data,aggregatedScore" data="$(fetch)"]

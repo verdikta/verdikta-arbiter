@@ -34,7 +34,7 @@ const { validServiceToken } = require('../utils/serviceAuth');
 const { CodeReviewAbstain, issueCodes } = require('./errors');
 const { juryWorthCalling } = require('./time');
 const { runKey, sharedRuns } = require('./sharedRuns');
-const { runnerHealth, buildRunRequest, postRun } = require('./runnerClient');
+const { runnerHealth, buildRunRequest, postRun, RUNNER_MAX_DEADLINE_MS } = require('./runnerClient');
 const { settleReport } = require('./settlement');
 const { buildExecutionEvidence } = require('./evidence');
 const { buildRunnerVerdict } = require('./verdict');
@@ -133,7 +133,10 @@ async function postToAiNode(aiNode, body, { deadline }) {
  * is left, whatever the fault says, so no attempt's jury or justifier can run past the deadline.
  */
 function toldDeadlineMs(remaining, faultMs) {
-  return Number.isSafeInteger(faultMs) && faultMs > 0 ? Math.min(remaining, faultMs) : remaining;
+  // Nor more than the request's schema takes (840 s): a long round's deadline may leave more than
+  // that, and the AI Node caps its jury well below it anyway.
+  const most = Math.min(remaining, codeReview.MAX_DEADLINE_MS);
+  return Number.isSafeInteger(faultMs) && faultMs > 0 ? Math.min(most, faultMs) : most;
 }
 
 /** The jury's verdict, from the run held by this job: a retry never goes back to a sandbox. */
@@ -167,7 +170,7 @@ async function askJury(context, run, { config, deadline, logger, runTag, fault }
     if (!checked.ok) {
       throw abstain('CODE_REVIEW_AI_REQUEST', `the request does not validate, so no model is called: ${issueCodes(checked.issues)}`);
     }
-    logger.info(`${runTag} code-review jury attempt ${attempt}: report=${run.reportSha256} deadlineMs=${told}${told < remaining ? ` (the canary fault's, of ${remaining} left)` : ''} files=${body.attachments.length}`);
+    logger.info(`${runTag} code-review jury attempt ${attempt}: report=${run.reportSha256} deadlineMs=${told}${told < Math.min(remaining, codeReview.MAX_DEADLINE_MS) ? ` (the canary fault's, of ${remaining} left)` : ''} files=${body.attachments.length}`);
     // Beside the request, never in it: the prompt, the report and the pack are as they were. A
     // fault's shorter deadline above is the one field it can change, and only to less time.
     const directive = fault ? fault.directiveFor(attempt, { bcid: claim.bcid, reportSha256: run.reportSha256 }) : null;
@@ -283,7 +286,7 @@ async function runClaim(context, options) {
     const remaining = deadline.remaining();
     if (remaining < 1) throw deadline.expired('runner was called');
     logger.info(`${runTag} code-review run start key=${key} runner=${runnerVersion} deadline=${remaining}${context.warnings && context.warnings.length ? ` warnings=${context.warnings.join(',')}` : ''}`);
-    return postRun(config.runner, buildRunRequest(context, remaining), { deadline }).then((answer) => ({ ...answer, startedForRound: roundId }));
+    return postRun(config.runner, buildRunRequest(context, Math.min(remaining, RUNNER_MAX_DEADLINE_MS)), { deadline }).then((answer) => ({ ...answer, startedForRound: roundId }));
   }), 'runner answered');
 
   assertReportIsThisClaims(run.report, context, { runnerVersion, rulesVersion });

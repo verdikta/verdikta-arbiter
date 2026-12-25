@@ -196,6 +196,26 @@ describe('code-review config', () => {
       expect(config.ready).toBe(true);
     });
 
+    // Dispatcher TODO item 16: a commit may work longer when its round says there is time, up to this.
+    it('CODE_REVIEW_MAX_DEADLINE_MS: 7,140 s when unset (the longest round less the commit reserve), a ceiling from the fixed deadline to a day less the commit reserve when set', () => {
+      expect(codeReviewConfigFromEnv({ ...READY }).maxDeadlineMs).toBe(7140000);
+      expect(codeReviewConfigFromEnv({ ...READY }).ready).toBe(true);
+      expect(codeReviewConfigFromEnv({ ...READY, CODE_REVIEW_DEADLINE_MS: '600000' }).maxDeadlineMs).toBe(7140000);
+      const lowered = codeReviewConfigFromEnv({ ...READY, CODE_REVIEW_MAX_DEADLINE_MS: '780000' });
+      expect(lowered.maxDeadlineMs).toBe(780000);
+      expect(lowered.deadlineMs).toBe(780000);
+      expect(lowered.ready).toBe(true);
+      expect(codeReviewConfigFromEnv({ ...READY, CODE_REVIEW_MAX_DEADLINE_MS: '86340000' }).maxDeadlineMs).toBe(86340000);
+      for (const bad of ['779999', '86340001', 'long', '-1', '1e7', ' ']) {
+        const config = codeReviewConfigFromEnv({ ...READY, CODE_REVIEW_MAX_DEADLINE_MS: bad });
+        expect(config.maxDeadlineMs).toBe(7140000);
+        if (bad.trim() !== '') {
+          expect(config.ready).toBe(false);
+          expect(config.problems.join(' ')).toMatch(/CODE_REVIEW_MAX_DEADLINE_MS/);
+        }
+      }
+    });
+
     it('CODE_REVIEW_DEADLINE_MS and AI_NODE_URL set them', () => {
       const config = codeReviewConfigFromEnv({ ...READY, CODE_REVIEW_DEADLINE_MS: '600000', AI_NODE_URL: 'http://127.0.0.1:3000' });
       expect(config.deadlineMs).toBe(600000);
@@ -259,6 +279,7 @@ describe('code-review config', () => {
         chainId: 84532,
         network: null,
         deadlineMs: 780000,
+        maxDeadlineMs: 7140000,
         problems: []
       });
       const text = JSON.stringify(description);

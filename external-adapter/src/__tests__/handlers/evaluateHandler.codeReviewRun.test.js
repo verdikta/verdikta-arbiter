@@ -261,6 +261,85 @@ describe('acceptance 1: one deadline from receipt', () => {
 });
 
 // ---------------------------------------------------------------------------
+// Dispatcher TODO item 16: the v2 aggregator sends the round's deadline with the request (the job
+// passes it as data.request.deadline), and the one deadline follows it.
+describe('the deadline follows the round\'s', () => {
+  const withRound = (req, secondsFromNow) => ({ ...req, data: { ...req.data, request: { deadline: Math.floor(Date.now() / 1000) + secondsFromNow } } });
+
+  it('a round that leaves less than 780 s: the runner is told what the round leaves, less the 60 s commit reserve', async () => {
+    const res = await evaluateHandler(withRound(request(scenario().cid(1)), 400));
+    expect(res.statusCode).toBe(200);
+    expect(runner.state.runs[0].deadline).toBeLessThanOrEqual(340000);
+    expect(runner.state.runs[0].deadline).toBeGreaterThan(330000);
+  });
+
+  it('a round that is over, or leaves no more than the commit reserve: no runner, no model, no commit', async () => {
+    const fetchesBefore = mockState.client.archiveService.getArchive.mock.calls.length;
+    expectAbstain(await evaluateHandler(withRound(request(scenario().cid(1)), 30)), /no time for a commit/);
+    expectAbstain(await evaluateHandler(withRound(request(scenario().cid(1), 'job-2'), -100)), /no time for a commit/);
+    expect(mockState.client.archiveService.getArchive.mock.calls.length).toBe(fetchesBefore);              // a round already over: not even an archive is fetched
+    expect(runner.state.runs).toHaveLength(0);
+    expect(ai.state.calls).toHaveLength(0);
+  });
+
+  it('a long round, nothing set: the arbiter serves it, and the runner and the AI Node are told the most they take', async () => {
+    const res = await evaluateHandler(withRound(request(scenario().cid(1)), 7200), { deferred: true });
+    expect(res.statusCode).toBe(200);
+    expect(runner.state.runs[0].deadline).toBe(900000);
+    expect(ai.state.calls[0].codeReview.deadlineMs).toBe(840000);
+  });
+
+  it('an operator\'s ceiling of 780 s keeps a long round at 780 s', async () => {
+    useConfig({ CODE_REVIEW_MAX_DEADLINE_MS: '780000' });
+    await evaluateHandler(withRound(request(scenario().cid(1)), 7200), { deferred: true });
+    expect(runner.state.runs[0].deadline).toBeLessThanOrEqual(780000);
+    expect(runner.state.runs[0].deadline).toBeGreaterThan(770000);
+  });
+
+  it('the archive fetches keep the fixed deadline in a long round', async () => {
+    useConfig({ CODE_REVIEW_DEADLINE_MS: '50' });
+    fetchDelayMs = 100;
+    expectAbstain(await evaluateHandler(withRound(request(scenario().cid(1)), 7200), { deferred: true }), /CODE_REVIEW_DEADLINE/);
+    expect(runner.state.runs).toHaveLength(0);
+  });
+
+  it('a long round under CODE_REVIEW_MAX_DEADLINE_MS, answered asynchronously: the ceiling is the budget, and the runner and the AI Node are told the most they take', async () => {
+    useConfig({ CODE_REVIEW_MAX_DEADLINE_MS: '3000000' });
+    const res = await evaluateHandler(withRound(request(scenario().cid(1)), 7200), { deferred: true });
+    expect(res.statusCode).toBe(200);
+    expect(runner.state.runs[0].deadline).toBe(900000);
+    expect(ai.state.calls[0].codeReview.deadlineMs).toBe(840000);
+  });
+
+  it('the round bounds the ceiling: 1,200 s left gives 1,140 s', async () => {
+    useConfig({ CODE_REVIEW_MAX_DEADLINE_MS: '3000000', CODE_REVIEW_DEADLINE_MS: '100000' });
+    jest.spyOn(claimRun, 'runClaim').mockImplementation(async (_context, options) => {
+      expect(options.deadline.deadlineMs).toBeLessThanOrEqual(1140000);
+      expect(options.deadline.deadlineMs).toBeGreaterThan(1130000);
+      return { scores: R.juryScores(), justification: 'in time' };
+    });
+    const res = await evaluateHandler(withRound(request(scenario().cid(1)), 1200), { deferred: true });
+    expect(res.statusCode).toBe(200);
+    expect(claimRun.runClaim).toHaveBeenCalledTimes(1);
+  });
+
+  it('answered in place (the bridge call waits for it), the same long round keeps the fixed deadline', async () => {
+    useConfig({ CODE_REVIEW_MAX_DEADLINE_MS: '3000000' });
+    await evaluateHandler(withRound(request(scenario().cid(1)), 7200));
+    expect(runner.state.runs[0].deadline).toBeLessThanOrEqual(780000);
+    expect(runner.state.runs[0].deadline).toBeGreaterThan(770000);
+  });
+
+  it('a deadline that is not one (a string of letters, a time a year off) is ignored', async () => {
+    const req = request(scenario().cid(1));
+    await evaluateHandler({ ...req, data: { ...req.data, request: { deadline: 'soon' } } });
+    expect(runner.state.runs[0].deadline).toBeGreaterThan(770000);
+    const far = request(scenario().cid(1), 'job-2');
+    await evaluateHandler(withRound(far, 365 * 86400), { deferred: true });
+    expect(runner.state.runs[runner.state.runs.length - 1].deadline).toBeLessThanOrEqual(780000);
+  });
+});
+
 describe('acceptance 2: the shared run', () => {
   it('fixture: concurrent-listings-different-baseline-bytes: two listings never coalesce, each reads its own baseline', async () => {
     const disclosure = codeReview.generateDisclosureKeyPair();

@@ -143,6 +143,7 @@ LOG_LEVEL=info                 # error | warn | info | debug
 # CODE_REVIEW_TRUST=production                     # dev: test chains only, with CODE_REVIEW_DEV_KEYS
 # CODE_REVIEW_DEV_KEYS=<base64 Ed25519 public key>[,<key>…]
 # CODE_REVIEW_DEADLINE_MS=780000                  # the single deadline, from receipt (at most 780000: the job's 840 s less the commit)
+# CODE_REVIEW_MAX_DEADLINE_MS=7140000             # the most one commit may work when its round's deadline allows more (from the deadline above to 86340000); default: the longest round, 7,200 s, less the commit
 # NETWORK_CHAIN_ID=84532                          # the chain served; dev trust needs 84532 or 31337
 ```
 
@@ -242,7 +243,32 @@ integers summing to 1,000,000, and only by the deadline.
 ### The run
 
 **One deadline** (design §11). `deadline = receipt + CODE_REVIEW_DEADLINE_MS`
-(780 s: the job's 840 s less 60 s for the commit), and it counts the fetches. Each
+(780 s: the job's 840 s less 60 s for the commit), and it counts the fetches.
+**It follows the round's own deadline** when the request carries one: the v2 aggregator
+sends it with every request since 2026-12-24 (the CBOR parameter `deadline`, unix
+seconds), and the job passes the request's parameters on as `data.request`
+(`chainlink-node/basicJobSpec`), of which the adapter reads `deadline` and nothing else.
+The budget is then the time to that deadline less the 60 s commit reserve: less than
+780 s when the round leaves less (a request that arrived late, a round nearly over), so
+no model is called for a commit that could not land; and more, up to
+`CODE_REVIEW_MAX_DEADLINE_MS`, when the round leaves more and the commit is answered
+asynchronously. That ceiling is 7,140 s by default (the aggregator's longest round,
+7,200 s, less the commit reserve), so an arbiter serves a long round with nothing set;
+an operator may lower it, down to the fixed deadline, to keep every commit short. A
+commit that arrives with 60 s or less to its round's deadline is not evaluated at all.
+Nothing in the node needs to change for a long round: a suspended run is cut by none
+of `maxTaskDuration`, the bridge `timeout` and `MaxRunDuration` (measured on Chainlink
+2.23.0, the deadline section of `installer/tests/job-timeouts.integration.sh`). For a
+request that carries its round's deadline, `EA_MAX_EVALUATION_MS` counts as at least
+the ceiling plus the commit reserve and a minute; the archive fetches keep the fixed
+deadline and the 900 s download limit in any round, so a request cannot hold a slot
+longer by fetching for naming a long round. A commit answered in place (no
+`responseURL`) keeps the 780 s at most, since the bridge call waits for it. What a
+longer deadline buys today is room: for the runner's slot wait and for the jury's
+retries. The runner is still told at most 900 s and the AI
+Node at most 840 s, the jury is still capped at 480 s, and the build and run limits
+are the code class's (`@verdikta/common`), the same on every arbiter. A request
+without a deadline (an aggregator deployed before it) works to the fixed 780 s. Each
 call is told what remains when it is sent: `deadline` to the runner, `deadlineMs`
 to the AI Node. Each call is cancelled at the deadline, and the wait for any
 archive fetch ends at it. A verdict reached past it, front-gate verdicts included, is

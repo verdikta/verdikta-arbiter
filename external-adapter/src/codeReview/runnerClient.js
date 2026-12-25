@@ -102,6 +102,9 @@ function cutText(text, max) {
  * @param {number} deadlineMs
  * @returns {object}
  */
+/** The most the runner's request takes as its deadline (code-runner/src/request.js MAX_DEADLINE_MS). */
+const RUNNER_MAX_DEADLINE_MS = 900000;
+
 function buildRunRequest(context, deadlineMs) {
   const { listing, claim } = context;
   const reportMax = codeReview.getCodeClass(context.codeClass).envelope.contextPackTokens * BYTES_PER_PACK_TOKEN;
@@ -198,4 +201,4 @@ async function postRun(runner, body, { deadline }) {
   return readRunAnswer(response.status, response.data);
 }
 
-module.exports = { runnerHealth, buildRunRequest, readRunAnswer, postRun };
+module.exports = { runnerHealth, buildRunRequest, readRunAnswer, postRun, RUNNER_MAX_DEADLINE_MS };

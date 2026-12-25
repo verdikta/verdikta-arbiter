@@ -1743,6 +1743,17 @@ Changes needed:
   `installer/util/apply-job-timeouts.sh`, keeping their job ids: no on-chain action
   and no stake moves. A declined upgrade is asked again at the next one.
 - The EA's `SERVER_TIMEOUT` rises to match; the deadline propagation above.
+- **2026-12-24, rounds longer than 900 s** (dispatcher TODO item 16; `maxTimeout` is now 7,200 s).
+  The v2 aggregator sends the round's deadline with every request (the CBOR parameter `deadline`),
+  the job passes the request's parameters to the EA as `data.request`, and the EA's deadline is
+  the time to the round's deadline less the 60 s commit reserve: never more than 780 s for a
+  commit answered in place, and up to `CODE_REVIEW_MAX_DEADLINE_MS` (default 7,140 s, the
+  longest round less the reserve; an operator may lower it) for one answered asynchronously. The
+  archive fetches keep the fixed 780 s in any round. The job's 840 s and the node's 15 m stay: measured on
+  the 2.23.0 binary, a suspended run is cut by none of them. The runner is told at most 900 s and
+  the AI Node at most 840 s of what remains; the 480 s jury cap and the code class's build and run
+  limits are unchanged, so a longer deadline is room for waits, fetches and retries, not a larger
+  evaluation. A class with larger limits would be a new code class in `@verdikta/common`.
 - The record page and the hunter tool poll a pending evaluation for up to
   15 minutes.
 

@@ -52,7 +52,13 @@ PY
 # 2026-12-01: the bridge task became async="true" (a commit is answered "pending" and the run resumed,
 # so the job is not deaf during an evaluation; 914c3681… before). Run on the binary by
 # job-timeouts.integration.sh's async section: both forms of answer land on chain.
-NORMALIZED_HARDENED_TEMPLATE=37c805ccaaec9f79b11da24a9299c52699850b65fb8fe47d793f61de4a9a42fb
+# 2026-12-24: the bridge request also carries the request's CBOR parameters whole, as data.request,
+# beside the cid and aggId it names (37c805cc… before). The v2 aggregator sends the round's deadline
+# as a parameter, and a job cannot name one that an older aggregator does not send. The adapter
+# reads data.request.deadline and nothing else of it; a parameter named healthKey stays inside
+# data.request and does not make the commit a health call. Run on the binary by
+# job-timeouts.integration.sh's deadline section, with and without the deadline.
+NORMALIZED_HARDENED_TEMPLATE=8db2a302ffbd64b6e02e8d64178a25637ed599dbc4123c7e9de79e09713c359b
 got=$(python3 - "$JOB" <<'PY'
 import hashlib, re, sys
 s = open(sys.argv[1]).read()

@@ -33,7 +33,7 @@
 const fs = require('fs');
 const path = require('path');
 const { codeReview } = require('@verdikta/common');
-const { DEFAULT_DEADLINE_MS, COMMIT_RESERVE_MS } = require('./time');
+const { DEFAULT_DEADLINE_MS, COMMIT_RESERVE_MS, MAX_ROUND_MS, maxDeadlineFromEnv } = require('./time');
 const { serverTimeoutMs } = require('../utils/serverTimeout');
 
 const BASE_MAINNET_CHAIN_ID = 8453;
@@ -154,6 +154,20 @@ function deadlineFromEnv(env, problems) {
   return value;
 }
 
+/**
+ * CODE_REVIEW_MAX_DEADLINE_MS: how long one commit may work when its round says there is time.
+ * Unset, it is the longest round the aggregator allows less the commit reserve (7,140 s). A value
+ * that is set must be usable, so a typing error is reported.
+ */
+function maxDeadlineOf(env, deadlineMs, problems) {
+  const value = maxDeadlineFromEnv(env, deadlineMs);
+  if (!present(env.CODE_REVIEW_MAX_DEADLINE_MS)) return value;
+  if (String(value) !== env.CODE_REVIEW_MAX_DEADLINE_MS.trim()) {
+    problems.push(`CODE_REVIEW_MAX_DEADLINE_MS must be a whole number of milliseconds from ${deadlineMs} (CODE_REVIEW_DEADLINE_MS) to ${MAX_ROUND_MS - COMMIT_RESERVE_MS}`);
+  }
+  return value;
+}
+
 /** The server's socket closes at SERVER_TIMEOUT: the deadline and the commit must fit inside it. */
 function serverTimeoutProblem(env, deadlineMs) {
   const timeoutMs = serverTimeoutMs(env);
@@ -242,6 +256,7 @@ function codeReviewConfigFromEnv(env = {}, options = {}) {
   const runProblems = [];
   const aiNode = aiNodeFromEnv(env, runProblems);
   const deadlineMs = deadlineFromEnv(env, runProblems);
+  const maxDeadlineMs = maxDeadlineOf(env, deadlineMs, runProblems);
   const timeoutProblem = serverTimeoutProblem(env, deadlineMs);
   if (timeoutProblem) runProblems.push(timeoutProblem);
   if (enabled) problems.push(...runProblems);
@@ -260,6 +275,7 @@ function codeReviewConfigFromEnv(env = {}, options = {}) {
     runner,
     aiNode,
     deadlineMs,
+    maxDeadlineMs,
     trust,
     chain: { chainId: chain.chainId, network: chain.network },
     commonVersion: versions.installed,
@@ -284,6 +300,7 @@ function describeCodeReviewConfig(config) {
     chainId: config.chain.chainId,
     network: config.chain.network,
     deadlineMs: config.deadlineMs,
+    maxDeadlineMs: config.maxDeadlineMs,
     problems: [...config.problems]
   };
 }

@@ -318,7 +318,8 @@ the errored/500 response and never commit.
 
 **A stake-attestation claim settles from the runner's report**
 (`external-adapter/src/codeReview/`; its README has the table). One deadline runs
-from receipt (780 s), one runner call serves all of this operator's jobs on a
+from receipt (780 s; it follows the round's own deadline when the request carries one: less when
+the round leaves less, more, up to `CODE_REVIEW_MAX_DEADLINE_MS`, when it leaves more), one runner call serves all of this operator's jobs on a
 claim, and only fields of a report common accepts decide: a failed gate or a tamper
 flag is a deterministic INVALID, a failed integrity check alone is all weight on
 DUPLICATE (bond back, owner decision Q35), every gate passing goes to the jury.
@@ -667,7 +668,9 @@ address); the firewall is its control. Doctor: `svc.public_ports`.
 library's built-in ones), `IPFS_GATEWAY_TOKEN` (optional Pinata dedicated-gateway
 key, sent only to those gateways), `IPFS_PINNING_SERVICE`, `LOG_LEVEL`,
 `SERVER_TIMEOUT` (default 840000; code mode is refused below its deadline + 60 s),
-`CODE_REVIEW_DEADLINE_MS` (default 780000, from receipt), `HOST`
+`CODE_REVIEW_DEADLINE_MS` (default 780000, from receipt), `CODE_REVIEW_MAX_DEADLINE_MS`
+(the most one asynchronous commit may work when its round's deadline, which the v2 aggregator
+sends with the request, allows more; default 7140000, the longest round less the commit reserve), `HOST`
 (optional listen address; unset or a wildcard — `0.0.0.0`, `::`, which the
 installer has always written — = the default dual-stack listener, which Chainlink
 needs, see Port exposure).

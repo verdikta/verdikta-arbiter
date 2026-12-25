@@ -32,6 +32,7 @@ const {
 } = require('../services/cidFetchCache');
 const codeReviewMode = require('../codeReview');
 const { getCodeReviewConfig, devTrustActive } = require('../codeReview/config');
+const { roundDeadlineAt, deadlineMsFor, COMMIT_RESERVE_MS } = require('../codeReview/time');
 const { addendumForLog, redactMachineLines } = require('../codeReview/addendum');
 const { describeCanaryFault } = require('../canaryFault');
 const { fence, oneLine, addendumSection } = require('../utils/promptFence');
@@ -118,13 +119,31 @@ async function readManifestJson(extractedPath) {
   }
 }
 
-const evaluate = async (request, options = {}) => {
-  const { id } = request || {};
-  const data = request?.data || {};
+const evaluate = async (received, options = {}) => {
+  const { id } = received || {};
+  // The job passes the request's own CBOR parameters on whole as data.request (the round's deadline
+  // is one, when the aggregator sends it). It is read for that and then set aside: the request that
+  // is validated and evaluated is the cid and the aggId the job names, as before.
+  const { request: roundParameters, ...data } = (received && typeof received.data === 'object' && received.data !== null && !Array.isArray(received.data)) ? received.data : {};
+  const request = received && received.data !== undefined ? { ...received, data: (typeof received.data === 'object' && received.data !== null && !Array.isArray(received.data)) ? data : received.data } : received;
   const aggId = typeof data.aggId === 'string' ? data.aggId.toLowerCase() : '';
   // When the request reached this adapter. A commit answered asynchronously may have waited in the
   // queue (services/asyncRuns.js): its deadlines run from its arrival, not from when a slot came free.
   const t0 = Number.isFinite(options.receivedAt) ? options.receivedAt : Date.now();
+  // A code-review commit's budget follows its round's deadline, when the request carries one
+  // (codeReview/time.js): less when the round leaves less, more, up to the operator's ceiling, when
+  // the commit is answered asynchronously and the round leaves more.
+  const roundAt = roundDeadlineAt({ request: roundParameters }, t0);
+  // The archive fetches keep the fixed deadline at most, long round or not: the mode is only known
+  // once they are done, and a text-mode request must not hold its slot longer for naming a long round.
+  const fetchBoundConfig = () => {
+    const config = getCodeReviewConfig();
+    return { ...config, deadlineMs: Math.min(config.deadlineMs, codeReviewConfigFor().deadlineMs) };
+  };
+  const codeReviewConfigFor = () => {
+    const config = getCodeReviewConfig();
+    return { ...config, deadlineMs: deadlineMsFor({ deadlineMs: config.deadlineMs, maxDeadlineMs: config.maxDeadlineMs, receivedAt: t0, roundDeadlineAt: roundAt, deferred: options.deferred === true }) };
+  };
   let   runTag;
   let tempDir; // Declare here so we can reuse if provider error happens
   let modeString = '0'; // visible to the catch: a provider error in mode 1 must not look like a commit
@@ -162,6 +181,13 @@ const evaluate = async (request, options = {}) => {
     const scope = { jobId: id, aggId, operator: OPERATOR_ADDRESS.toLowerCase() };
     runTag = `[EA ${id} agg=${aggId} mode=${modeString}]`;
     setRunTag(runTag); // fetch-cache log lines made by library code carry this job's tag
+    // A commit for a round whose deadline has passed, or is closer than the time a commit needs to
+    // land (the 60 s commit reserve), can no longer count: nothing is fetched and no model is called
+    // for it (the request waited in the queue, or the clock of this host is off).
+    if (modeString === '1' && roundAt !== null && roundAt - t0 <= COMMIT_RESERVE_MS) {
+      logger.warn(`${runTag} the round's deadline is ${Math.round((roundAt - t0) / 1000)} s from this request's arrival, within the ${COMMIT_RESERVE_MS / 1000} s a commit needs: not evaluated (no commit for this seat)`);
+      throw requestError('The round\'s deadline leaves no time for a commit', 500);
+    }
     if (devTrustActive(getCodeReviewConfig())) {
       logger.warn(`${runTag} CODE_REVIEW_TRUST=dev: listing attestations signed by caller-supplied dev builder keys are accepted on this arbiter`);
     }
@@ -307,7 +333,7 @@ const evaluate = async (request, options = {}) => {
         }
       );
       const { extractedPaths, malformedBCIDs, archiveData, primaryManifestJson } =
-        await codeReviewMode.boundFetches(getCodeReviewConfig(), t0, triage, () => {
+        await codeReviewMode.boundFetches(fetchBoundConfig(), t0, triage, () => {
           stoppedWaiting = true;
           // An extraction already under way may still write into tempDir after this
           // job answers: remove it again once the triage settles, without waiting for that.
@@ -335,7 +361,7 @@ const evaluate = async (request, options = {}) => {
           archiveData,
           malformedBCIDs,
           addendum: addendumString,
-          config: getCodeReviewConfig(),
+          config: codeReviewConfigFor(),
           deps: { archiveService, validator, logger },
           runTag,
           receivedAt: t0, // the deadline runs from receipt: the fetches above count (design §11)
