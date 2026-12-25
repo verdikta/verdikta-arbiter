@@ -241,7 +241,8 @@ arbiter is one job: its key is `keyOf(oracle, jobId)` = `keccak256(abi.encodePac
   `stakeRequirement()` (default 100e18 wVDKA, the keeper's immutable `verdiktaToken()`) from the caller
   with `transferFrom`. Head 0 is allowed (a browser registration, which cannot hold a chain): the
   arbiter starts frozen in re-sync and the health job sets its chain. A returning key (after
-  `completeExit`) keeps its scores and offenses and registers its classes again; a banned key can never
+  `completeExit`) starts anew, like a new key: both scores at the start value (500), no offenses, and
+  the classes of the new registration; a banned key can never
   register. The script refuses a fee above the aggregator's `maxOracleFee()` (default 4e14 wei), since
   such an arbiter is never eligible.
 - **Owner controls:** `setPaused(key, bool)` (not selected while paused), `setFee(key, uint64)`,
