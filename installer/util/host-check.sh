@@ -243,9 +243,11 @@ find_runsc() {
 }
 
 quick_once() {
-    # Prints the loop's seconds, or nothing. The sandbox's state goes in the temporary directory.
+    # Prints the loop's seconds, or nothing: a time counts only when all 3,000 files are there, so a
+    # sandbox whose writes fail fast can never look like a fast host. The sandbox's state goes in the
+    # temporary directory.
     as_root "$RUNSC" --root "$TMP/runsc-root" --platform=systrap --network=none do /bin/bash -c \
-        'd=$(mktemp -d) || exit 9; TIMEFORMAT=%R; { time (for i in $(seq 3000); do echo x > "$d/$i"; done) ; } 2>&1; rm -rf "$d"' \
+        'd=$(mktemp -d) || exit 9; TIMEFORMAT=%R; t=$( { time (for i in $(seq 3000); do echo x > "$d/$i"; done) ; } 2>&1 | tail -n 1); n=$(ls "$d" | wc -l); rm -rf "$d"; if [ "$n" -eq 3000 ]; then echo "$t"; else echo "only $n of 3000 files were written" >&2; fi' \
         2>"$TMP/quick.err" | grep -E '^[0-9]+\.[0-9]+$' | tail -1
 }
 
@@ -270,6 +272,17 @@ measure_quick() {
     put quick_s "$vals"
 }
 
+if ! command -v python3 >/dev/null 2>&1; then
+    WHY="python3 is not installed: it times the hand-over and judges the figures, so nothing was measured"
+    if [ "$JSON" = "1" ]; then
+        printf '{"tool":"verdikta-host-check","version":1,"verdict":"unproven","reasons":["%s"],"facts":{},"checks":[],"speed":{}}\n' "$WHY"
+    else
+        echo "VERDICT: UNPROVEN"
+        echo "$WHY."
+    fi
+    exit 2
+fi
+
 if [ -n "${VERDIKTA_HOST_CHECK_MEASURED:-}" ]; then
     cp "$VERDIKTA_HOST_CHECK_MEASURED" "$M" || exit 64
 else
@@ -279,13 +292,6 @@ else
     measure_handover
     note "Timing 3,000 file writes in a gVisor sandbox ($RUNS runs)..."
     measure_quick
-fi
-
-if ! command -v python3 >/dev/null 2>&1; then
-    echo "VERDICT: UNPROVEN"
-    echo "python3 is not installed, so the hand-over check could not run and the figures cannot be judged."
-    echo "What was read:"; sed 's/^/  /' "$M"
-    exit 2
 fi
 
 ############################################

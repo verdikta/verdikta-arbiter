@@ -204,5 +204,29 @@ has "151 s in text" "$(timings --format text)" "^SLOW: that is above 90 s"
 echo 'module.exports = { codeReview: { CLASS_TIME_FLOORS: { runSeconds: 360 } } };' > "$I/code-runner/node_modules/@verdikta/common/index.js"
 is "another floor, another bar" "$(tj verdict)" "pass"
 
+# 11. Without python3 nothing can be timed or judged: UNPROVEN, exit 2, before any measuring, and
+#     --json is still one JSON object (a tool reads it). A PATH with bash's own tools and no python3.
+NOPY="$T/nopy"; mkdir -p "$NOPY"
+for tool in bash sed mktemp rm cat cp grep awk uname id tr head tail wc ls df sleep; do
+    src=$(command -v "$tool" 2>/dev/null) && ln -sf "$src" "$NOPY/$tool"
+done
+RC=0; OUT=$(PATH="$NOPY" bash "$TOOL" --json 2>/dev/null) || RC=$?
+is "no python3: exit" "$RC" "2"
+is "no python3: still JSON, unproven" "$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["verdict"])')" "unproven"
+has "no python3: says why" "$OUT" "python3 is not installed"
+RC=0; OUT=$(PATH="$NOPY" bash "$TOOL" 2>/dev/null) || RC=$?
+has "no python3: text" "$OUT" "^VERDICT: UNPROVEN$"
+
+# 12. The quick check counts a time only when all 3,000 files were written: its sandbox command,
+#     run here in a plain shell, prints a time for a loop that worked and nothing for one that did not.
+QUICK=$(sed -n "/^quick_once() {/,/^}/p" "$TOOL" | grep -o "'d=\$(mktemp -d).*fi'" | sed "s/^'//; s/'\$//")
+[ -n "$QUICK" ] && ok || bad "could not read the quick check's sandbox command"
+got=$(bash -c "$QUICK" 2>/dev/null)
+if printf '%s' "$got" | grep -qE '^[0-9]+\.[0-9]+$'; then ok; else bad "the quick check's loop printed [$got], not a time"; fi
+# The same command with a directory nothing can be written to: no time.
+BROKEN=$(printf '%s' "$QUICK" | sed 's#d=$(mktemp -d) || exit 9#d=/nonexistent-verdikta-host-check#')
+got=$(bash -c "$BROKEN" 2>/dev/null)
+is "failed writes give no time" "$got" ""
+
 echo "host-check: $pass passed, $fail failed"
 [ "$fail" = "0" ]
