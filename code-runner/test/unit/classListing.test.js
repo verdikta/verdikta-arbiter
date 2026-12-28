@@ -12,7 +12,7 @@ const path = require('node:path');
 const common = require('@verdikta/common');
 
 const REPO = path.join(__dirname, '..', '..', '..');
-const { buildListing, needsOf, SCHEMA, PROVIDER_ANSWERS } = require(path.join(REPO, 'installer', 'util', 'class-listing.js'));
+const { buildListing, needsOf, SCHEMA, PROVIDER_ANSWERS, NAME_MAX, WORDS_MAX } = require(path.join(REPO, 'installer', 'util', 'class-listing.js'));
 const POLICY = JSON.parse(fs.readFileSync(path.join(REPO, 'installer', 'config', 'class-policy.json'), 'utf8'));
 const SHIPPED = JSON.parse(fs.readFileSync(path.join(REPO, 'installer', 'util', 'class-listing.json'), 'utf8'));
 const COMMON_VERSION = require('@verdikta/common/package.json').version;
@@ -89,4 +89,34 @@ test('a class nobody has heard of comes out of the data: a made-up common and a 
   assert.deepEqual(extra.needs.answersWithSandbox, code.needs.answers);
   assert.deepEqual(l.defaultClassIds, [777]);
   assert.deepEqual(needsOf([]).answers, []);
+});
+
+test('every text field is one bounded line, whatever common or the policy hold: a reader never has to drop the listing for one of them', () => {
+  const long = `Line one\nline two\t${'x'.repeat(5000)}`;
+  const fake = {
+    classMap: {
+      getMapVersion: () => '1',
+      listClasses: () => [{ id: 777n, status: long, name: long }],
+      getClass: () => ({ description: long, models: [] })
+    },
+    codeReview: { CODE_CLASSES: { tier: { classId: 990, enabled: false, name: long, description: long } } }
+  };
+  const policy = { defaultClassIds: [777], extraClasses: [{ id: 4242, name: long, description: long, reserved: { for: long }, codeReview: 'never' }] };
+  const l = buildListing({ common: fake, commonVersion: '0', policy });
+  const oneLine = (text, max, what) => {
+    assert.ok(text.length <= max, `${what}: ${text.length} characters`);
+    assert.doesNotMatch(text, /[\n\r\t]/, what);
+  };
+  for (const c of l.classes) {
+    oneLine(c.name, NAME_MAX, `name of ${c.id}`);
+    oneLine(c.status, NAME_MAX, `status of ${c.id}`);
+    oneLine(c.description, WORDS_MAX, `description of ${c.id}`);
+    if (c.reserved) oneLine(c.reserved.for, NAME_MAX, `reserved.for of ${c.id}`);
+  }
+  assert.ok(l.classes.find((c) => c.id === 4242).reserved, 'a reserved class stays reserved');
+  // And the shipped listing is inside the same limits.
+  for (const c of SHIPPED.classes) {
+    oneLine(c.name, NAME_MAX, `shipped name of ${c.id}`);
+    oneLine(c.description, WORDS_MAX, `shipped description of ${c.id}`);
+  }
 });

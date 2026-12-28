@@ -582,7 +582,11 @@ was already missing class 132. `installer/util/class-listing.js` builds the list
 `installer/config/class-policy.json` for what common does not say (the canary class, the default class);
 `code-runner/test/unit/classListing.test.js` holds the shipped file to both, so after a common bump run
 `node installer/util/class-listing.js write`. It decides nothing: `register-oracle.sh` and `code-review-check.js gate`
-are still the gate. When a class gets a new kind of need, add a field there, not a number in a tool.
+still judge the sandbox. **Nothing in the installer checks the keys a class needs or that a class is reserved**: a tool
+that reads the listing is the only place those two are held, so a release line without the file leaves them unchecked
+(the agents then read another line's listing and say so). Every text field is one line of bounded length (`NAME_MAX`,
+`WORDS_MAX`), because a tool puts them into a plan an owner approves. When a class gets a new kind of need, add a field
+there, not a number in a tool.
 
 ### Runtime management (post-install, in the install dir)
 `start-arbiter.sh`, `stop-arbiter.sh`, `arbiter-status.sh`, `arbiter-doctor.sh`
