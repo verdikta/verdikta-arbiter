@@ -1,0 +1,14 @@
+{
+  "about": "What @verdikta/common does not say about classes, for installer/util/class-listing.js. Data, not code: an agent or tool reads the generated listing (installer/util/class-listing.json) and never a class number of its own.",
+  "defaultClassIds": [128],
+  "extraClasses": [
+    {
+      "id": 5555,
+      "name": "Release canaries",
+      "description": "Verdikta's own release canaries: every release is upgraded and tested here first (docs/release-runbook.md). Text requests until the node has the code-review sandbox; with it, stake claims too.",
+      "reserved": { "for": "Verdikta's own release canaries" },
+      "codeReview": "with-sandbox",
+      "textRequestsLike": 128
+    }
+  ]
+}

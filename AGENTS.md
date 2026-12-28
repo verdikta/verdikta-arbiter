@@ -427,6 +427,20 @@ on, without a pass, and one job on both code classes. `code-runner/start.sh` ref
 endpoint but its own socket. The token, the pass and the lock are in `<install>/code-runner-state/`, outside
 what an upgrade replaces. Operator notes: `installer/docs/maintenance/code-review-sandbox.md`.
 
+**What a class is and needs is data: `installer/util/class-listing.json`.** A tool that installs and registers arbiters (a
+Verdikta agent is one) must know, before anything is installed, which provider keys a class needs, whether the node must
+have the sandbox, which classes may not share a job and which are reserved. A table of class numbers inside such a tool
+was already missing class 132, and the agents hold none any more. `installer/util/class-listing.js` builds the listing
+from the pinned `@verdikta/common` (the class map for text classes; `CODE_CLASSES` and every juror of the code panels
+for code classes) and from `installer/config/class-policy.json` for what common does not say (the canary class, the
+default class). `code-runner/test/unit/classListing.test.js` holds the shipped file to both, and
+`installer/tests/class-listing.test.sh` holds it to the pin with no dependency installed, so after a common bump run
+`node installer/util/class-listing.js write`. It decides nothing: `register-oracle.sh` and `code-review-check.js gate`
+still judge the sandbox. **Nothing in the installer checks the keys a class needs or that a class is reserved**: a tool
+that reads the listing is the only place those two are held. Every text field is one line of bounded length (`NAME_MAX`,
+`WORDS_MAX`), because a tool puts them into a plan an owner approves. When a class gets a new kind of need, add a field
+there, not a number in a tool.
+
 ### Runtime management (post-install, in the install dir)
 `start-arbiter.sh`, `stop-arbiter.sh`, `arbiter-status.sh`, `arbiter-doctor.sh`
 (health check + `--fix`), `register-oracle.sh` / `unregister-oracle.sh`,
