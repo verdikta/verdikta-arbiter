@@ -580,7 +580,8 @@ have the sandbox, which classes may not share a job and which are reserved. A ta
 was already missing class 132. `installer/util/class-listing.js` builds the listing from the pinned `@verdikta/common`
 (the class map for text classes; `CODE_CLASSES` and every juror of the code panels for code classes) and from
 `installer/config/class-policy.json` for what common does not say (the canary class, the default class);
-`code-runner/test/unit/classListing.test.js` holds the shipped file to both, so after a common bump run
+`code-runner/test/unit/classListing.test.js` holds the shipped file to both, and `installer/tests/class-listing.test.sh`
+holds it to the pin with no dependency installed, so after a common bump run
 `node installer/util/class-listing.js write`. It decides nothing: `register-oracle.sh` and `code-review-check.js gate`
 still judge the sandbox. **Nothing in the installer checks the keys a class needs or that a class is reserved**: a tool
 that reads the listing is the only place those two are held, so a release line without the file leaves them unchecked
