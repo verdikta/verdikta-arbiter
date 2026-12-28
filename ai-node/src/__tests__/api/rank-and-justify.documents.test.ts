@@ -166,6 +166,6 @@ describe('POST /api/rank-and-justify with documents', () => {
     });
     const [prompt] = openai.generateResponseWithAttachments.mock.calls[0] as unknown as [string];
     expect(prompt).not.toContain('Notes on the attachments');
-    expect(prompt.endsWith('Does the submission meet the rubric?')).toBe(true);
+    expect(prompt).toMatch(/Does the submission meet the rubric\?\n<\/VERDIKTA_UNTRUSTED_INPUT_[0-9a-f]{12}>$/);
   });
 });
