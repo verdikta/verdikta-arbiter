@@ -31,8 +31,17 @@ no package: if something is missing, it says what.
   class's 4,096 MiB and a claim with a fix patch holds two, so 9,472 MiB must be available with the arbiter
   running (5,376 MiB for a claim without one). On an 8 GB host every claim with a fix patch abstains.
 - **An SSD**, with 60 GB free before the install (the 40 GB disk image, the 10 GB it leaves free, the arbiter).
-- **Ubuntu 20.04 or newer.** The installer warns on any other system and goes on; the host check says
-  `UNPROVEN` for Debian or an older Ubuntu (nobody has run a code-review node there) and `FAIL` without apt.
+- **Ubuntu 20.04 or newer (22.04 or 24.04 for a new server). Ubuntu is the only system this is proven on.**
+  On Debian the installer is known to stop at its Docker step: it adds Docker's Ubuntu package repository,
+  which has no Debian release, and the package index update fails (reproduced on Debian 13, 2026-12-28). The
+  host check says `FAIL` for a Debian host without Docker, `UNPROVEN` for Debian with Docker already there
+  or an older Ubuntu (nobody has run a code-review node on either), and `FAIL` without apt.
+- **`bzip2`, which a minimal server image does not have.** The sandbox's set-up unpacks gVisor with it and
+  installs no package itself (apt can restart Docker). On a fresh host the installer adds it with Docker's
+  own prerequisites. On a host where Docker already runs, install it first, at a quiet moment:
+  `sudo apt-get install -y bzip2`. Of the other tools the set-up uses (`ip`, `curl`, `tar`, `sha512sum`,
+  `fallocate`, `mkfs.ext4`, `mount`, `umount`, `mountpoint`, `findmnt`, `df`), Ubuntu's own minimal images
+  of 22.04 and 24.04 have every one; the host check names any that is missing, with its package.
 
 **Check the host before you install anything:**
 
@@ -44,7 +53,8 @@ sudo bash host-check.sh          # --json for a tool; an installed node has it a
 It reads the facts above and runs two speed checks, five times each: the quick check below, and the time one
 process takes to wake another on a second vCPU, which is what a gVisor sandbox does on nearly every system
 call of the code inside it. It installs nothing and removes the temporary directory it works in; with no
-gVisor on the host yet it downloads the pinned release there. It ends in one verdict (exit 0, 2, 1):
+gVisor on the host yet it downloads the pinned release there (and unpacks it with python3 where there is no
+`bzip2`). It ends in one verdict (exit 0, 2, 1):
 
 | Verdict | Quick check | Hand-over on two vCPUs | Meaning |
 |---|---|---|---|

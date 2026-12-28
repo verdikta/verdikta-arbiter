@@ -24,6 +24,11 @@
 # checked) for the quick check, unless --no-download. The quick check needs root or passwordless
 # sudo; without it that check is "not run" and the verdict is UNPROVEN at best.
 #
+# Only Ubuntu is proven. On Debian the installer is known to stop at its Docker step, and the
+# verdict says so. It also names any tool the sandbox's set-up needs that the host lacks, with its
+# package: a minimal server image has no bzip2. (This script needs none: it unpacks gVisor with
+# python3 where bzip2 is missing.)
+#
 # This file stands alone: it can be fetched and run with nothing else of the repository.
 #
 # Usage:
@@ -162,6 +167,25 @@ measure_facts() {
     put disk_free_gb "$(df -BG --output=avail "$dir" 2>/dev/null | tail -1 | tr -dc 0-9)"
     if [ -e /var/lib/verdikta-code-runner.img ]; then put sandbox_image 1; else put sandbox_image 0; fi
     if have_root; then put root 1; else put root 0; fi
+    if command -v docker >/dev/null 2>&1 || command -v dockerd >/dev/null 2>&1; then put docker 1; else put docker 0; fi
+    put missing_tools "$(missing_tools)"
+}
+
+# The tools code-review-sandbox.sh needs and installs no package for (apt can restart Docker), less
+# the ones the installer itself brings (Docker and Node). A minimal Ubuntu image has all of them but
+# bzip2 (Ubuntu's own minimal cloud images of 22.04 and 24.04, read 2026-12-28). mkfs.ext4 is in
+# sbin, which a non-root PATH can leave out. installer/tests/host-check.test.sh holds this list to
+# the sandbox script's.
+SANDBOX_TOOLS="ip curl tar bzip2 sha512sum fallocate mkfs.ext4 mount umount mountpoint findmnt df"
+# The packages among theirs that the installer adds on a fresh host, with Docker's own prerequisites
+# (installer/bin/setup-environment.sh, install_docker; the test holds the two together).
+INSTALLER_ADDS="bzip2 curl"
+missing_tools() {
+    local tool out=""
+    for tool in $SANDBOX_TOOLS; do
+        PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin" command -v "$tool" >/dev/null 2>&1 || out="${out:+$out }$tool"
+    done
+    printf '%s' "$out"
 }
 
 ############################################
@@ -230,7 +254,7 @@ find_runsc() {
     done
     if [ "$DOWNLOAD" != "1" ]; then put quick_skip "no gVisor on this host, and --no-download"; return 1; fi
     local tool
-    for tool in curl tar bzip2 sha512sum; do
+    for tool in curl sha512sum; do
         command -v "$tool" >/dev/null 2>&1 || { put quick_skip "no gVisor on this host, and $tool is not installed to fetch one"; return 1; }
     done
     note "Downloading gVisor $GVISOR_VERSION into the temporary directory (removed afterwards)..."
@@ -240,11 +264,29 @@ find_runsc() {
     if ! (cd "$TMP" && echo "$GVISOR_SHA512  gvisor.tar.bz2" | sha512sum -c - >/dev/null 2>&1); then
         put quick_skip "the gVisor download does not match its pinned SHA-512"; return 1
     fi
-    mkdir -p "$TMP/gvisor" && tar -xjf "$TMP/gvisor.tar.bz2" -C "$TMP/gvisor" || { put quick_skip "could not unpack gVisor"; return 1; }
+    mkdir -p "$TMP/gvisor" && unpack_bz2 "$TMP/gvisor.tar.bz2" "$TMP/gvisor" || { put quick_skip "could not unpack gVisor"; return 1; }
     rm -f "$TMP/gvisor.tar.bz2"
     RUNSC="$TMP/gvisor/runsc"
     [ -x "$RUNSC" ] || { put quick_skip "the gVisor release holds no runsc"; return 1; }
     put quick_source downloaded
+}
+
+# Unpack a .tar.bz2 whose SHA-512 was just checked. A minimal server image has no bzip2, and this
+# script installs nothing, so python3 (which the script needs anyway, and whose bz2 module such an
+# image does have) reads the archive when bzip2 is not there.
+unpack_bz2() {
+    if command -v bzip2 >/dev/null 2>&1 && command -v tar >/dev/null 2>&1; then
+        tar -xjf "$1" -C "$2"
+        return $?
+    fi
+    python3 -I - "$1" "$2" <<'UNPACK'
+import sys, tarfile
+with tarfile.open(sys.argv[1], "r:bz2") as archive:
+    try:
+        archive.extractall(sys.argv[2], filter="data")
+    except TypeError:  # a python3 from before the filter argument
+        archive.extractall(sys.argv[2])
+UNPACK
 }
 
 quick_once() {
@@ -312,6 +354,7 @@ BARS = {
     "quickPassS": $QUICK_PASS_S, "quickFailS": $QUICK_FAIL_S, "handoverPassUs": $HANDOVER_PASS_US, "handoverFailUs": $HANDOVER_FAIL_US,
     "steadyRatio": $STEADY_RATIO,
 }
+INSTALLER_ADDS = "$INSTALLER_ADDS".split()
 m = {}
 for line in open(sys.argv[1]):
     k, sep, v = line.rstrip("\n").partition("=")
@@ -340,15 +383,50 @@ os_name = m.get("os", "unknown").strip()
 os_id, _, os_version = os_name.partition(" ")
 try: os_major = int(os_version.split(".")[0])
 except ValueError: os_major = None
+# Only Ubuntu is proven: every arbiter that runs was installed on it. What is known of the others:
 os_need = "Ubuntu 20.04 or newer"
+has_docker = m.get("docker") == "1"
+REINSTALL = "Reinstall the server as Ubuntu 22.04 or 24.04"
 if os_id == "ubuntu" and os_major is not None and os_major >= 20:
     check("os", "pass", os_name, os_need)
-elif os_id in ("ubuntu", "debian"):
+elif os_id == "debian" and not has_docker:
+    # installer/bin/setup-environment.sh, install_docker: for Debian it adds the UBUNTU package
+    # repository of Docker with Debian's suite name, which that repository does not have, and the
+    # package index update then fails.
+    check("os", "fail", os_name, os_need,
+          "only Ubuntu is proven, and on Debian the installer is known to stop at its Docker step: it adds Docker's Ubuntu package repository, which has no Debian release. %s" % REINSTALL)
+elif os_id == "debian":
+    check("os", "unproven", os_name, os_need,
+          "only Ubuntu is proven. The installer's Docker step, which is known to fail on Debian, is skipped here because Docker is installed; nobody has run the rest of a code-review node on Debian. %s" % REINSTALL)
+elif os_id == "ubuntu":
     # The installer's prerequisite check names Ubuntu 20.04 or newer, warns on anything else and goes on.
     check("os", "unproven", os_name, os_need,
-          "not an OS the installer lists: it warns and goes on, and nobody has run a code-review node on it. The sure way is to reinstall the server as Ubuntu 22.04 or 24.04")
+          "older than the Ubuntu the installer lists: it warns and goes on, and nobody has run a code-review node on it. %s" % REINSTALL)
 else:
-    check("os", "fail", os_name, os_need, "the installer installs its packages with apt: it does not run here")
+    check("os", "fail", os_name, os_need, "only Ubuntu is proven, and the installer installs its packages with apt: it does not run here")
+
+# The tools the sandbox's own script needs and installs no package for.
+PACKAGE_OF = {"ip": "iproute2", "curl": "curl", "tar": "tar", "bzip2": "bzip2", "sha512sum": "coreutils", "fallocate": "util-linux",
+              "mkfs.ext4": "e2fsprogs", "mount": "mount", "umount": "mount", "mountpoint": "util-linux", "findmnt": "util-linux", "df": "coreutils"}
+missing_tools = [t for t in m.get("missing_tools", "").split() if t in PACKAGE_OF]
+missing_packages = sorted(set(PACKAGE_OF[t] for t in missing_tools))
+tools_need = "the tools the sandbox's set-up uses"
+apt_line = "sudo apt-get install -y %s" % " ".join(missing_packages)
+if "missing_tools" not in m:
+    check("tools", "unproven", "not read", tools_need, "which tools are installed could not be read")
+elif not missing_tools:
+    check("tools", "pass", "all there", tools_need)
+elif has_docker:
+    check("tools", "unproven", "missing: %s" % ", ".join(missing_tools), tools_need,
+          "the sandbox's set-up stops without %s, and nothing installs a package once Docker runs (apt can restart Docker). Install it first, at a quiet moment: %s" % (", ".join(missing_tools), apt_line))
+elif all(pkg in INSTALLER_ADDS for pkg in missing_packages):
+    # A fresh host: the installer adds them with Docker's own prerequisites, before any Docker exists.
+    check("tools", "pass", "missing: %s" % ", ".join(missing_tools), tools_need,
+          "the installer adds %s on a fresh host, with Docker; to add it yourself: %s" % (", ".join(missing_packages), apt_line))
+else:
+    left = [pkg for pkg in missing_packages if pkg not in INSTALLER_ADDS]
+    check("tools", "unproven", "missing: %s" % ", ".join(missing_tools), tools_need,
+          "the sandbox's set-up stops without %s, and the installer does not add %s. Install first: %s" % (", ".join(missing_tools), ", ".join(left), apt_line))
 
 systemd = m.get("systemd") == "1"
 check("systemd", "pass" if systemd else "fail", "yes" if systemd else "no", "yes",
@@ -435,7 +513,8 @@ facts = {
     "memTotalMb": None if total is None else int(total), "memAvailableMb": None if avail is None else int(avail),
     "diskFreeGb": None if disk is None else int(disk), "diskPath": m.get("disk_path"), "sandboxImagePresent": has_image,
     "cpuModel": m.get("cpu_model"), "virtualization": m.get("virt"), "systemd": systemd,
-    "stealPctSinceBoot": num("steal_pct"), "root": m.get("root") == "1",
+    "stealPctSinceBoot": num("steal_pct"), "root": m.get("root") == "1", "docker": has_docker,
+    "missingTools": missing_tools, "missingPackages": missing_packages,
 }
 out = {"tool": "verdikta-host-check", "version": 1, "verdict": verdict, "reasons": reasons, "facts": facts,
        "checks": checks, "speed": {"quickCheck": quick, "handover": hand}, "bars": BARS}

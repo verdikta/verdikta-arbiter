@@ -36,6 +36,8 @@ disk_path=/var/lib
 disk_free_gb=320
 sandbox_image=0
 root=1
+docker=0
+missing_tools=
 handover_cpus=1,2
 handover_us=42.5,43.0,42.6,43.3,42.9
 quick_source=installed
@@ -153,13 +155,25 @@ measured "$T/disk2" disk_free_gb=45 sandbox_image=1
 run "$T/disk2" --json; is "45 GB free with the image there" "$(result_of disk)" "pass"
 measured "$T/os" "os=fedora 41"
 run "$T/os" --json; is "an OS without apt" "$(result_of os)" "fail"
-# An OS the installer does not list is said plainly, and is not a pass: Debian, or an Ubuntu before 20.04.
-measured "$T/deb" "os=debian 13"
+# Only Ubuntu is proven, and anything else says so plainly and is not a pass. Debian with Docker
+# already installed is UNPROVEN; an Ubuntu before 20.04 too.
+measured "$T/deb" "os=debian 13" "docker=1"
 run "$T/deb" --json; is "Debian 13: os" "$(result_of os)" "unproven"; is "Debian 13: verdict" "$(field verdict)" "unproven"
-has "Debian 13: says it" "$OUT" "not an OS the installer lists"
-has "Debian 13: says what to do" "$OUT" "reinstall the server as Ubuntu"
+has "Debian 13 with Docker: only Ubuntu is proven" "$OUT" "only Ubuntu is proven"
+has "Debian 13 with Docker: what is known to break" "$OUT" "Docker step, which is known to fail on Debian, is skipped here because Docker is installed"
+has "Debian 13 with Docker: what to do" "$OUT" "Reinstall the server as Ubuntu 22.04 or 24.04"
+# A Debian host with no Docker: the installer is known to stop at its Docker step. FAIL, in those words.
+measured "$T/deb0" "os=debian 13" "docker=0"
+run "$T/deb0"
+is "Debian 13 without Docker: exit" "$RC" "1"
+has "Debian 13 without Docker: verdict" "$OUT" "^VERDICT: FAIL$"
+has "Debian 13 without Docker: why" "$OUT" "on Debian the installer is known to stop at its Docker step: it adds Docker's Ubuntu package repository"
+run "$T/deb0" --json; is "Debian 13 without Docker: json" "$(result_of os)" "fail"
+measured "$T/deb12" "os=debian 12" "docker=0"; run "$T/deb12" --json; is "Debian 12 without Docker" "$(result_of os)" "fail"
+has "Debian without Docker: says what to do" "$OUT" "Reinstall the server as Ubuntu 22.04 or 24.04"
 measured "$T/u18" "os=ubuntu 18.04"
 run "$T/u18" --json; is "Ubuntu 18.04" "$(result_of os)" "unproven"
+has "Ubuntu 18.04: says it" "$OUT" "older than the Ubuntu the installer lists"
 for v in 20.04 22.04 24.04; do measured "$T/u" "os=ubuntu $v"; run "$T/u" --json; is "Ubuntu $v" "$(result_of os)" "pass"; done
 measured "$T/nosystemd" systemd=0
 run "$T/nosystemd" --json; is "no systemd" "$(result_of systemd)" "fail"
@@ -248,6 +262,94 @@ if printf '%s' "$got" | grep -qE '^[0-9]+\.[0-9]+$'; then ok; else bad "the quic
 BROKEN=$(printf '%s' "$QUICK" | sed 's#d=$(mktemp -d) || exit 9#d=/nonexistent-verdikta-host-check#')
 got=$(bash -c "$BROKEN" 2>/dev/null)
 is "failed writes give no time" "$got" ""
+
+# 13. The tools the sandbox's set-up needs and installs no package for. A minimal Ubuntu image has no
+#     bzip2 (the first v2 host, 2026-12-28). On a fresh host the installer adds it with Docker, so
+#     that is a PASS that names it; once Docker runs nothing installs a package, so it is UNPROVEN
+#     and says what to run. A release that could not read the tools is never a PASS.
+measured "$T/nobz" "missing_tools=bzip2" "docker=0"
+run "$T/nobz"
+is "bzip2 missing on a fresh host: exit" "$RC" "0"
+has "bzip2 missing on a fresh host: named" "$OUT" "missing: bzip2"
+has "bzip2 missing on a fresh host: who adds it" "$OUT" "the installer adds bzip2 on a fresh host, with Docker"
+has "bzip2 missing on a fresh host: the command" "$OUT" "sudo apt-get install -y bzip2"
+run "$T/nobz" --json
+is "bzip2 missing on a fresh host: json verdict" "$(field verdict)" "pass"
+is "bzip2 missing: missingTools" "$(field facts.missingTools)" "['bzip2']"
+is "bzip2 missing: missingPackages" "$(field facts.missingPackages)" "['bzip2']"
+measured "$T/nobz1" "missing_tools=bzip2" "docker=1"
+run "$T/nobz1"
+is "bzip2 missing beside a running Docker: exit" "$RC" "2"
+has "bzip2 missing beside a running Docker: why" "$OUT" "nothing installs a package once Docker runs"
+measured "$T/more" "missing_tools=ip mkfs.ext4 findmnt mountpoint made-up-tool" "docker=0"
+run "$T/more" --json
+is "several tools: their packages, once each, and nothing that is not a tool of the list" "$(field facts.missingPackages)" "['e2fsprogs', 'iproute2', 'util-linux']"
+# A tool whose package the installer does not add is never a pass, fresh host or not.
+is "a package the installer does not add: not a pass" "$(result_of tools)" "unproven"
+has "a package the installer does not add: named" "$OUT" "the installer does not add e2fsprogs, iproute2, util-linux. Install first: sudo apt-get install -y e2fsprogs iproute2 util-linux"
+measured "$T/mix" "missing_tools=bzip2 ip" "docker=0"
+run "$T/mix" --json
+is "one it adds and one it does not: not a pass" "$(result_of tools)" "unproven"
+has "one it adds and one it does not: only the other is named as not added" "$OUT" "the installer does not add iproute2. Install first: sudo apt-get install -y bzip2 iproute2"
+measured "$T/unread" "missing_tools=__unset__"
+run "$T/unread" --json
+is "tools not read: never a pass" "$(result_of tools)" "unproven"
+measured "$T/all"; run "$T/all" --json
+is "all tools there" "$(result_of tools)" "pass"
+is "all tools there: nothing missing" "$(field facts.missingPackages)" "[]"
+# The list is the sandbox script's own, less what the installer brings itself (Docker and Node).
+SANDBOX_NEEDS=$(sed -n 's/^    for tool in \(dockerd .*\); do$/\1/p' "$ROOT/util/code-review-sandbox.sh" | tr ' ' '\n' | grep -vE '^(dockerd|containerd|docker|node|npm)$' | tr '\n' ' ' | sed 's/ $//')
+[ -n "$SANDBOX_NEEDS" ] && ok || bad "could not read code-review-sandbox.sh's tool list"
+is "the same tools as code-review-sandbox.sh needs" "$(sed -n 's/^SANDBOX_TOOLS="\(.*\)"$/\1/p' "$TOOL")" "$SANDBOX_NEEDS"
+# And the installer's Docker step, the one place a fresh host gets packages, installs what the
+# check says it adds (INSTALLER_ADDS): no more and no less of the sandbox's packages.
+DOCKER_STEP=$(sed -n '/^install_docker() {/,/^}/p' "$ROOT/bin/setup-environment.sh")
+ADDS=$(sed -n 's/^INSTALLER_ADDS="\(.*\)"$/\1/p' "$TOOL")
+[ -n "$ADDS" ] && ok || bad "INSTALLER_ADDS not found in host-check.sh"
+for pkg in $ADDS; do has "setup-environment.sh installs $pkg with Docker's prerequisites" "$DOCKER_STEP" "^ *$pkg\( \\\\\)\{0,1\}\$"; done
+for pkg in iproute2 tar coreutils util-linux e2fsprogs mount; do
+    case " $ADDS " in *" $pkg "*) has "setup-environment.sh installs $pkg" "$DOCKER_STEP" "^ *$pkg " ;; *) hasnt "host-check does not claim $pkg" "$ADDS" "$pkg" ;; esac
+done
+# On this machine, with the real fact gathering: every tool it reports missing is one of the list.
+REAL_MISSING=$(bash -c "$(sed -n '/^SANDBOX_TOOLS=/,/^}/p' "$TOOL"); missing_tools")
+for t in $REAL_MISSING; do
+    case " $SANDBOX_NEEDS " in *" $t "*) ok ;; *) bad "missing_tools named [$t], which is not a tool of the list" ;; esac
+done
+
+# 14. gVisor is unpacked without bzip2 when the host has none: python3 reads the archive. The real
+#     function, on an archive made here, with bzip2 on the PATH and with a PATH that has none.
+UNPACK=$(sed -n '/^unpack_bz2() {/,/^}/p' "$TOOL")
+[ -n "$UNPACK" ] && ok || bad "unpack_bz2 not found in host-check.sh"
+mkdir -p "$T/src" && printf '#!/bin/sh\necho runsc version release-test\n' > "$T/src/runsc" && chmod 755 "$T/src/runsc"
+python3 - "$T/src" "$T/g.tar.bz2" <<'PYEOF'
+import sys, tarfile
+with tarfile.open(sys.argv[2], "w:bz2") as t:
+    t.add(sys.argv[1] + "/runsc", arcname="runsc")
+PYEOF
+# A PATH with everything of this one but bzip2.
+mkdir -p "$T/nobzip2"
+IFS=: read -r -a DIRS <<< "$PATH"
+for d in "${DIRS[@]}"; do
+    [ -d "$d" ] || continue
+    for f in "$d"/*; do
+        b=$(basename "$f")
+        [ "$b" = "bzip2" ] || [ -e "$T/nobzip2/$b" ] || ln -s "$f" "$T/nobzip2/$b" 2>/dev/null
+    done
+done
+if PATH="$T/nobzip2" command -v bzip2 >/dev/null 2>&1; then bad "the test's PATH still has bzip2"; else ok; fi
+mkdir -p "$T/out-py"
+if PATH="$T/nobzip2" bash -c "$UNPACK"'; unpack_bz2 "$1" "$2"' _ "$T/g.tar.bz2" "$T/out-py"; then ok; else bad "unpack without bzip2 failed"; fi
+is "unpacked without bzip2: runsc runs" "$("$T/out-py/runsc" 2>/dev/null)" "runsc version release-test"
+if command -v bzip2 >/dev/null 2>&1; then
+    mkdir -p "$T/out-tar"
+    if bash -c "$UNPACK"'; unpack_bz2 "$1" "$2"' _ "$T/g.tar.bz2" "$T/out-tar"; then ok; else bad "unpack with bzip2 failed"; fi
+    is "unpacked with bzip2: runsc runs" "$("$T/out-tar/runsc" 2>/dev/null)" "runsc version release-test"
+fi
+# A file that is not an archive is a failure, not an empty directory taken for gVisor.
+echo "not an archive" > "$T/bad.tar.bz2"; mkdir -p "$T/out-bad"
+if PATH="$T/nobzip2" bash -c "$UNPACK"'; unpack_bz2 "$1" "$2"' _ "$T/bad.tar.bz2" "$T/out-bad" 2>/dev/null; then bad "a broken archive unpacked"; else ok; fi
+# The download step asks for no bzip2 any more.
+hasnt "the download step does not require bzip2" "$(sed -n '/^find_runsc() {/,/^}/p' "$TOOL")" "for tool in curl tar bzip2"
 
 echo "host-check: $pass passed, $fail failed"
 [ "$fail" = "0" ]

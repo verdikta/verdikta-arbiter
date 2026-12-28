@@ -573,6 +573,14 @@ UNPROVEN / FAIL, whose two bars are the two hosts that were measured. Memory is 
 running (two 4,096 MiB sandboxes for a fix-patch claim and the runner's 1,280 MiB reserve): 16 GB, not the 8 GB the
 guide used to say. The self-test now says how long the canary's claim run took (`conformance/run.js` keeps it,
 `code-review-check.js timings` judges it against half the floor and says `SLOW`); it fails nothing.
+**Only Ubuntu is proven.** On Debian `install_docker` (`installer/bin/setup-environment.sh`) adds Docker's UBUNTU
+package repository with Debian's suite name and the index update fails (reproduced on Debian 13, 2026-12-28; not
+fixed, because nothing else of the install was ever run on Debian): the host check says FAIL for Debian without Docker
+and UNPROVEN with it. **A minimal server image has no `bzip2`**, which `code-review-sandbox.sh` needs and does not
+install (it installs no package: apt can restart Docker). `install_docker` adds it with Docker's prerequisites, the
+one place a fresh host gets packages; the host check names any tool of the sandbox's list that is missing
+(`SANDBOX_TOOLS`, held to the sandbox script's own list by the test) and unpacks gVisor with python3 where there is
+no `bzip2`, so it runs on such an image and installs nothing.
 
 **What a class is and needs is data: `installer/util/class-listing.json`.** A tool that installs and registers arbiters (a
 Verdikta agent is one) must know, before anything is installed, which provider keys a class needs, whether the node must
