@@ -564,6 +564,16 @@ on, without a pass, and one job on both code classes. `code-runner/start.sh` ref
 endpoint but its own socket. The token, the pass and the lock are in `<install>/code-runner-state/`, outside
 what an upgrade replaces. Operator notes: `installer/docs/maintenance/code-review-sandbox.md`.
 
+**A host can pass `enable` and still be too slow for claims.** The self-test measures against the class's 360 s cap; a
+listing may ask for the 180 s floor. The first v2 canary host passed and then timed out on every claim of a floor
+listing (2026-12-22): cores and memory to spare, slow at waking a process on another vCPU.
+`installer/util/host-check.sh` (stand-alone, also `<install>/host-check.sh`; `--json`) is the check to run before an
+install: the host's facts, the guide's quick check and that hand-over, five times each, and one verdict, PASS /
+UNPROVEN / FAIL, whose two bars are the two hosts that were measured. Memory is 9,472 MiB available with the arbiter
+running (two 4,096 MiB sandboxes for a fix-patch claim and the runner's 1,280 MiB reserve): 16 GB, not the 8 GB the
+guide used to say. The self-test now says how long the canary's claim run took (`conformance/run.js` keeps it,
+`code-review-check.js timings` judges it against half the floor and says `SLOW`); it fails nothing.
+
 ### Runtime management (post-install, in the install dir)
 `start-arbiter.sh`, `stop-arbiter.sh`, `arbiter-status.sh`, `arbiter-doctor.sh`
 (health check + `--fix`; reports pending health calls), `register-oracle.sh` (v2 `registerArbiter`, with

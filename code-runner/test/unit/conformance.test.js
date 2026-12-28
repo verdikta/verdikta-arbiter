@@ -273,3 +273,41 @@ test('A8: the installer\'s self-test runs the registry on the host network, beca
   assert.ok(!host.includes('--publish'));
   assert.equal(registryArgs('r', 5987, false).at(-1), host.at(-1), 'the same image either way');
 });
+
+test('it says how long the canary\'s claim run took, less the image\'s pull, and keeps it in --json', async () => {
+  const { runSeconds, timingLines } = require('../../conformance/run');
+  // A claim's clock starts when the image is ready (pipeline.js), so a pull is outside it.
+  assert.equal(runSeconds(70400, { image: { cache: 'pulled', durationMs: 4600 } }), 65.8);
+  assert.equal(runSeconds(70400, { image: { cache: 'hit', durationMs: 4600 } }), 70.4);
+  assert.equal(runSeconds(70400, {}), 70.4);
+  assert.deepEqual(timingLines({ runSeconds: [], listing: null }), []);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vcr-conf-'));
+  try {
+    const file = path.join(dir, 'c.json');
+    // A clock that moves 61.5 s per read: one read for the record's time, then one before and one after the run.
+    let t = Date.UTC(2026, 11, 28);
+    const now = () => { t += 61500; return t; };
+    const r = await runMain(['--json', file], session(), { now });
+    assert.equal(r.code, EXIT.OK);
+    assert.match(r.out, /conformance: the canary's claim run took 61\.5 s on this host/);
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.deepEqual(saved.timings.runSeconds, [61.5]);
+    assert.equal(saved.timings.listing, null);
+    assert.match(saved.timings.at, /^2026-12-28T/);
+
+    // The listing check's own measurement is said too, and a local run keeps its times with no hash.
+    const measured = { prepareSeconds: 9.8, buildSeconds: 3.1, testSeconds: [0.7, 0.7, 0.6] };
+    const withTimings = (opts) => {
+      const s = session({ platform: 'linux/arm64', runtime: 'runc', answers: () => answerFor({ runner: { version: '0.1.0', runtime: 'runc', platform: 'linux/arm64', gvisor: 'runc' }, report: null }) })(opts);
+      return { ...s, async listingCheck(published, listing) { return { status: 200, body: { outcome: 'definitive', listing: { status: 'accepted', refusals: [], baseline: listing.baseline, timings: measured } } }; } };
+    };
+    const local = await runMain(['--json', file], withTimings, { now });
+    assert.equal(local.code, EXIT.OK);
+    assert.match(local.out, /the listing check measured preparation 9\.8 s, build 3\.1 s, test runs 0\.7, 0\.7, 0\.6 s/);
+    assert.doesNotMatch(local.out, HEX64);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).timings.listing, measured);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

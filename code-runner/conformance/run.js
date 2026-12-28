@@ -118,6 +118,30 @@ async function writeLock(entry, stdout) {
 }
 
 /**
+ * A claim run's seconds as a claim's clock counts them: the wall time of the call less the image's pull, which is outside
+ * the run's limit (pipeline.js starts runSeconds when the image is ready).
+ */
+function runSeconds(wallMs, answer) {
+  const image = answer && answer.image;
+  const pullMs = image && image.cache === 'pulled' && Number.isFinite(image.durationMs) ? image.durationMs : 0;
+  return Math.round(Math.max(0, wallMs - pullMs) / 100) / 10;
+}
+
+/** What a run says about its times. Words and seconds only: nothing here has the shape of a hash. */
+function timingLines(timings) {
+  const lines = [];
+  const l = timings.listing;
+  if (l && Number.isFinite(l.prepareSeconds)) {
+    const tests = Array.isArray(l.testSeconds) ? l.testSeconds.join(', ') : '?';
+    lines.push(`conformance: the listing check measured preparation ${l.prepareSeconds} s, build ${l.buildSeconds} s, test runs ${tests} s`);
+  }
+  if (timings.runSeconds.length) {
+    lines.push(`conformance: the canary's claim run took ${timings.runSeconds.join(', ')} s on this host`);
+  }
+  return lines;
+}
+
+/**
  * @param {string[]} argv
  * @param {object} [deps] - for the tests
  * @returns {Promise<number>}
@@ -146,6 +170,9 @@ async function main(argv, deps = {}) {
   const validate = deps.validate || validateRunRequest;
   const assemble = deps.developmentReport || developmentReport;
   const reportHash = deps.reportHash || ((report) => codeReview.reportSha256(report));
+  const now = deps.now || Date.now;
+  // How long the canary took on this host (the installer keeps it: a node's one timed sandbox run before any claim).
+  const timings = { at: new Date(now()).toISOString(), runSeconds: [], listing: null };
 
   let session;
   try {
@@ -164,15 +191,18 @@ async function main(argv, deps = {}) {
       throw new HarnessError(`the canary's image is not the one in ${path.basename(LOCK_FILE)}: the recipe, its inputs or a pin moved. A new canary is a new report hash: run --write-lock, and update C5's value with a runner release`);
     }
     const view = listingView(listing, published);
-    await checkListing(session, listing, published, view);
+    await checkListing(session, listing, published, view, { onMeasured: (measured) => { timings.listing = measured.timings || null; } });
 
     const hashes = new Set();
     let answer = null;
     for (let i = 0; i < args.repeat; i += 1) {
       const request = caseRequest(entry, view);
+      const startedAt = now();
       const res = await session.run(request.body);
+      const wallMs = now() - startedAt;
       answer = res.body;
       if (!answer || !answer.outcome) throw new HarnessError(`the runner answered HTTP ${res.status}`);
+      timings.runSeconds.push(runSeconds(wallMs, answer));
       const observed = observe(answer, validate(request.body).request, { settle, developmentReport: assemble });
       const disagreements = compareCase(entry.expected.runner, observed);
       if (disagreements.length) {
@@ -190,10 +220,11 @@ async function main(argv, deps = {}) {
       }
     }
     stdout(`conformance: the canary reached its expected gates, flags and runs${args.repeat > 1 ? ` on all ${args.repeat} runs` : ''}`);
+    for (const line of timingLines(timings)) stdout(line);
 
     if (session.runtime !== 'runsc') {
       stdout(`conformance: LOCAL RUN, no report hash. This run used ${session.runtime} on ${session.platform}. The canonical hash exists only on ${CLASS_PLATFORM} under gVisor ${GVISOR}; CI records it there and @verdikta/common pins it (C5).`);
-      if (args.json) fs.writeFileSync(args.json, `${JSON.stringify({ canonical: false, runtime: session.runtime, platform: session.platform }, null, 2)}\n`);
+      if (args.json) fs.writeFileSync(args.json, `${JSON.stringify({ canonical: false, runtime: session.runtime, platform: session.platform, timings }, null, 2)}\n`);
       return EXIT.OK;
     }
     if (hashes.size !== 1) {
@@ -219,6 +250,7 @@ async function main(argv, deps = {}) {
         // What the installer's self-test records: the source this run was made by (A8).
         sourceSha256: expectedPass().sourceSha256,
         runs: args.repeat,
+        timings,
         report: answer.report
       }, null, 2)}\n`);
     }
@@ -238,4 +270,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { main, canonicalProblems, inputsSha256, EXIT, CANARY_REGISTRY_PORT, CANARY_REPOSITORY };
+module.exports = { main, canonicalProblems, inputsSha256, runSeconds, timingLines, EXIT, CANARY_REGISTRY_PORT, CANARY_REPOSITORY };

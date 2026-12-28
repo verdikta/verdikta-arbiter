@@ -7,6 +7,9 @@
  *   images        --install-dir D               the pinned images to warm, one per line
  *   conformance   --install-dir D               is there a pass for this release? exit 0, or 1 with why
  *   record        --install-dir D --result F    hold a conformance result to common's hash; keep a pass or none
+ *   timings       --install-dir D [--format text]
+ *                                               how long the canary's claim run took in the last self-test, against
+ *                                               half the class's floor for a listing's run, as JSON (or two lines)
  *   gate          --install-dir D --classes "…" may this node register on these classes? exit 0, or 1 with why
  *   runner-health --install-dir D               the runner's /health as JSON; exit 1 when it does not answer
  *   jurors        --install-dir D               each juror of common's code-standard panels and its route, as JSON;
@@ -171,6 +174,56 @@ function cmdRecord(o) {
   const tmp = `${p.pass}.new.${process.pid}`;
   fs.writeFileSync(tmp, `${JSON.stringify({ pass: true, ...want, at: new Date().toISOString() }, null, 2)}\n`);
   fs.renameSync(tmp, p.pass);
+}
+
+/** The class's floor for a listing's runSeconds when common cannot be read (CLASS_TIME_FLOORS.runSeconds, 1.10). */
+const DEFAULT_RUN_FLOOR_SECONDS = 180;
+
+/**
+ * How long the canary's claim run took in the last self-test (conformance/run.js keeps it; cmdRecord keeps the
+ * result), judged against half the class's floor for a listing's run. Why half: a listing may ask for the floor,
+ * and a real repository's run takes longer than the canary's. On the one host measured to work, the small L4
+ * fixture ran in 64 to 73 s and a real listing in 90 s; on the host that timed out, 187 s and about 220 s. The
+ * self-test itself only fails a host against the class's cap, twice the floor, so a host can pass `enable` and
+ * time out on every claim of a floor listing: this is the figure that shows it before a claim does. It decides
+ * nothing: the pass is common's hash, and a slow host keeps it.
+ */
+function canaryTimings(p) {
+  const last = readJson(p.last);
+  const common = runnerCommon(p);
+  const floors = common && common.codeReview && common.codeReview.CLASS_TIME_FLOORS;
+  const floorSeconds = floors && Number.isFinite(floors.runSeconds) ? floors.runSeconds : DEFAULT_RUN_FLOOR_SECONDS;
+  const barSeconds = floorSeconds / 2;
+  const t = last && last.timings;
+  const runs = t && Array.isArray(t.runSeconds) ? t.runSeconds.filter((n) => Number.isFinite(n)) : [];
+  if (!runs.length) {
+    return { recorded: false, floorSeconds, barSeconds, why: last ? 'the last self-test recorded no run time (a runner from before this was measured)' : 'no self-test result is kept on this node' };
+  }
+  const slowest = Math.max(...runs);
+  return {
+    recorded: true,
+    at: t.at || null,
+    runSeconds: runs,
+    slowestRunSeconds: slowest,
+    floorSeconds,
+    barSeconds,
+    verdict: slowest <= barSeconds ? 'pass' : 'slow',
+    listing: t.listing || null,
+    canonical: last.canonical === true
+  };
+}
+
+function cmdTimings(o) {
+  const t = canaryTimings(paths(o.installDir));
+  if (o.format !== 'text') {
+    console.log(JSON.stringify(t));
+    return;
+  }
+  if (!t.recorded) return;
+  console.log(`The canary's claim run took ${t.slowestRunSeconds} s on this host (a listing may allow a claim's run ${t.floorSeconds} s).`);
+  if (t.verdict === 'slow') {
+    console.log(`SLOW: that is above ${t.barSeconds} s, half of those ${t.floorSeconds} s, and a real repository's run takes longer than the canary's. This host may time out on claims. Measure it with host-check.sh; see "Host requirements" in installer/docs/maintenance/code-review-sandbox.md`);
+  }
 }
 
 /**
@@ -700,7 +753,7 @@ async function cmdDoctor(o) {
 
 async function main() {
   const o = parseArgs(process.argv.slice(2));
-  const commands = { images: cmdImages, conformance: cmdConformance, record: cmdRecord, gate: cmdGate, 'runner-health': cmdRunnerHealth, jurors: cmdJurors, doctor: cmdDoctor };
+  const commands = { images: cmdImages, conformance: cmdConformance, record: cmdRecord, timings: cmdTimings, gate: cmdGate, 'runner-health': cmdRunnerHealth, jurors: cmdJurors, doctor: cmdDoctor };
   if (!commands[o.command]) usage(`unknown command ${o.command}`);
   await commands[o.command](o);
 }
