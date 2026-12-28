@@ -31,6 +31,8 @@ no package: if something is missing, it says what.
   class's 4,096 MiB and a claim with a fix patch holds two, so 9,472 MiB must be available with the arbiter
   running (5,376 MiB for a claim without one). On an 8 GB host every claim with a fix patch abstains.
 - **An SSD**, with 60 GB free before the install (the 40 GB disk image, the 10 GB it leaves free, the arbiter).
+- **Ubuntu 20.04 or newer.** The installer warns on any other system and goes on; the host check says
+  `UNPROVEN` for Debian or an older Ubuntu (nobody has run a code-review node there) and `FAIL` without apt.
 
 **Check the host before you install anything:**
 
@@ -46,9 +48,9 @@ gVisor on the host yet it downloads the pinned release there. It ends in one ver
 
 | Verdict | Quick check | Hand-over on two vCPUs | Meaning |
 |---|---|---|---|
-| `PASS` | 0.5 s or less, and steady | 45 us or less | At or under the host that judges claims in time (0.5 s, 43 us; a claim's run takes 64 to 92 s there) |
+| `PASS` | 0.5 s or less, and steady | 60 us or less | At or under the hosts that are not short of speed (hand-over 11 to 54 us on five of them; on the one that judges real claims, 0.5 s and 43 us, a claim's run takes 64 to 92 s) |
 | `UNPROVEN` | between | between | Nobody has measured a host here. Or a check could not run |
-| `FAIL` | 1.0 s or more | 125 us or more | At or beyond the host that timed out on real claims (1.0 to 2.0 s, 125 to 188 us; 187 to 220 s a run), or a requirement above is not met |
+| `FAIL` | 1.0 s or more | 125 us or more | At or beyond the host that timed out on real claims (1.0 to 2.3 s, 125 to 450 us; 187 to 220 s a run), or a requirement above is not met |
 
 The conformance self-test that `enable` runs is the gate for the runner: a host that fails it cannot judge
 claims, whatever its figures. **A host that passes it can still be too slow.** The self-test measures against

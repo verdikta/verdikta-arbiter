@@ -94,8 +94,15 @@ measured "$T/mid2" quick_s=0.70,0.72,0.69,0.71,0.74
 run "$T/mid2" --json
 is "quick check between the bars" "$(field verdict)" "unproven"
 # The bars themselves: at the pass figure it passes, at the fail figure it fails.
-measured "$T/edge1" handover_us=45,45,45,45,45 quick_s=0.5,0.5,0.5,0.5,0.5
+measured "$T/edge1" handover_us=60,60,60,60,60 quick_s=0.5,0.5,0.5,0.5,0.5
 run "$T/edge1" --json; is "at the pass bars" "$(field verdict)" "pass"
+measured "$T/edge1b" handover_us=61,61,61,61,61
+run "$T/edge1b" --json; is "just above the hand-over pass bar" "$(field verdict)" "unproven"
+# Hosts measured on 2026-12-28 that are not short of speed: each passes.
+for us in 12.2 38 43 51 54; do
+    measured "$T/ok" "handover_us=$us,$us,$us,$us,$us"
+    run "$T/ok" --json; is "hand-over $us us" "$(result_of handover)" "pass"
+done
 measured "$T/edge2" handover_us=125,125,125,125,125
 run "$T/edge2" --json; is "at the hand-over fail bar" "$(field verdict)" "fail"
 measured "$T/edge3" quick_s=1.0,1.0,1.0,1.0,1.0
@@ -145,7 +152,15 @@ run "$T/disk" --json; is "45 GB free and no image yet" "$(result_of disk)" "fail
 measured "$T/disk2" disk_free_gb=45 sandbox_image=1
 run "$T/disk2" --json; is "45 GB free with the image there" "$(result_of disk)" "pass"
 measured "$T/os" "os=fedora 41"
-run "$T/os" --json; is "another OS" "$(result_of os)" "fail"
+run "$T/os" --json; is "an OS without apt" "$(result_of os)" "fail"
+# An OS the installer does not list is said plainly, and is not a pass: Debian, or an Ubuntu before 20.04.
+measured "$T/deb" "os=debian 13"
+run "$T/deb" --json; is "Debian 13: os" "$(result_of os)" "unproven"; is "Debian 13: verdict" "$(field verdict)" "unproven"
+has "Debian 13: says it" "$OUT" "not an OS the installer lists"
+has "Debian 13: says what to do" "$OUT" "reinstall the server as Ubuntu"
+measured "$T/u18" "os=ubuntu 18.04"
+run "$T/u18" --json; is "Ubuntu 18.04" "$(result_of os)" "unproven"
+for v in 20.04 22.04 24.04; do measured "$T/u" "os=ubuntu $v"; run "$T/u" --json; is "Ubuntu $v" "$(result_of os)" "pass"; done
 measured "$T/nosystemd" systemd=0
 run "$T/nosystemd" --json; is "no systemd" "$(result_of systemd)" "fail"
 
@@ -177,6 +192,12 @@ is "host-check's figure for a claim without one" "$(grep -m1 '^NEED_AVAILABLE_NO
 # Both installers copy it into the install directory, beside the sandbox tool.
 has "install.sh copies it" "$(grep -c 'host-check.sh' "$ROOT/bin/install.sh")" "^[1-9]"
 has "upgrade-arbiter.sh copies it" "$(grep -c 'host-check.sh' "$ROOT/bin/upgrade-arbiter.sh")" "^[1-9]"
+# And the class listing a tool reads on an installed node.
+for f in class-listing.js class-listing.json; do
+    [ -f "$ROOT/util/$f" ] && ok || bad "$f is not in installer/util"
+    has "install.sh copies $f" "$(grep -c "$f" "$ROOT/bin/install.sh")" "^[1-9]"
+    has "upgrade-arbiter.sh copies $f" "$(grep -c "$f" "$ROOT/bin/upgrade-arbiter.sh")" "^[1-9]"
+done
 
 # 10. `code-review-check.js timings`: the canary's run time of the last self-test, against half the
 #     class's floor. The floor is common's, read from the runner's own copy.

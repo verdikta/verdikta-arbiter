@@ -574,6 +574,16 @@ running (two 4,096 MiB sandboxes for a fix-patch claim and the runner's 1,280 Mi
 guide used to say. The self-test now says how long the canary's claim run took (`conformance/run.js` keeps it,
 `code-review-check.js timings` judges it against half the floor and says `SLOW`); it fails nothing.
 
+**What a class is and needs is data: `installer/util/class-listing.json`.** A tool that installs and registers arbiters (a
+Verdikta agent is one) must know, before anything is installed, which provider keys a class needs, whether the node must
+have the sandbox, which classes may not share a job and which are reserved. A table of class numbers inside such a tool
+was already missing class 132. `installer/util/class-listing.js` builds the listing from the pinned `@verdikta/common`
+(the class map for text classes; `CODE_CLASSES` and every juror of the code panels for code classes) and from
+`installer/config/class-policy.json` for what common does not say (the canary class, the default class);
+`code-runner/test/unit/classListing.test.js` holds the shipped file to both, so after a common bump run
+`node installer/util/class-listing.js write`. It decides nothing: `register-oracle.sh` and `code-review-check.js gate`
+are still the gate. When a class gets a new kind of need, add a field there, not a number in a tool.
+
 ### Runtime management (post-install, in the install dir)
 `start-arbiter.sh`, `stop-arbiter.sh`, `arbiter-status.sh`, `arbiter-doctor.sh`
 (health check + `--fix`; reports pending health calls), `register-oracle.sh` (v2 `registerArbiter`, with

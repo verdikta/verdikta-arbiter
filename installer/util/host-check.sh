@@ -73,15 +73,20 @@ RECOMMENDED_DISK_GB=100
 # vCPUs. Each sandbox may use 2 (the class's limit), a fix-patch claim holds two sandboxes.
 NEED_VCPUS=4
 
-# ── The speed bars: the two hosts that have been measured ──────────────────────────────────
-# Both ran the same runner, gVisor release and settings. On the first a claim's sandbox run
-# takes 64 to 92 s; on the second 187 to 220 s, against the class's 180 s floor.
+# ── The speed bars: the hosts that have been measured ──────────────────────────────────────
+# All ran the same check; two also ran the same runner, gVisor release and settings on real
+# claims. On the first of those a claim's sandbox run takes 64 to 92 s; on the second 187 to
+# 220 s, against the class's 180 s floor.
 #                                           the host that works    the host that timed out
-#   quick check (3,000 file writes, gVisor)      about 0.5 s            1.0 to 2.0 s
-#   hand-over, two processes on two vCPUs        43 us                  125 to 188 us
+#   quick check (3,000 file writes, gVisor)      about 0.5 s            1.0 to 2.3 s
+#   hand-over, two processes on two vCPUs        43 us                  125 to 450 us
+# Hand-over on six hosts in all (2026-12-28): 11 to 16, 32 to 43, 43, 51 and 54 us on five
+# that are not short of speed, and 125 us and up on the one that timed out. The PASS bar is
+# above all five and less than half the lowest figure of the sixth. Provisional: no host
+# between 54 and 125 us has been measured.
 QUICK_PASS_S='0.5'
 QUICK_FAIL_S='1.0'
-HANDOVER_PASS_US='45'
+HANDOVER_PASS_US='60'
 HANDOVER_FAIL_US='125'
 # Repeats that swing more than this (slowest over fastest) point to a shared CPU.
 STEADY_RATIO='2.0'
@@ -332,8 +337,18 @@ check("arch", "pass" if arch == "x86_64" else "fail", arch or "unknown", "x86_64
       "" if arch == "x86_64" else "the class platform is linux/amd64: its images do not run here")
 
 os_name = m.get("os", "unknown").strip()
-os_ok = os_name.split(" ")[0] in ("ubuntu", "debian")
-check("os", "pass" if os_ok else "fail", os_name, "Ubuntu or Debian", "" if os_ok else "the installer targets Ubuntu 22.04 or later, or Debian")
+os_id, _, os_version = os_name.partition(" ")
+try: os_major = int(os_version.split(".")[0])
+except ValueError: os_major = None
+os_need = "Ubuntu 20.04 or newer"
+if os_id == "ubuntu" and os_major is not None and os_major >= 20:
+    check("os", "pass", os_name, os_need)
+elif os_id in ("ubuntu", "debian"):
+    # The installer's prerequisite check names Ubuntu 20.04 or newer, warns on anything else and goes on.
+    check("os", "unproven", os_name, os_need,
+          "not an OS the installer lists: it warns and goes on, and nobody has run a code-review node on it. The sure way is to reinstall the server as Ubuntu 22.04 or 24.04")
+else:
+    check("os", "fail", os_name, os_need, "the installer installs its packages with apt: it does not run here")
 
 systemd = m.get("systemd") == "1"
 check("systemd", "pass" if systemd else "fail", "yes" if systemd else "no", "yes",
