@@ -309,16 +309,18 @@ fi
 IFS=';' read -r -a HTTP_URL_ARRAY <<< "$RPC_HTTP_URLS"
 IFS=';' read -r -a WS_URL_ARRAY <<< "$RPC_WS_URLS"
 
+# An address that failed is named by its host in an unattended run: the whole of it, with the
+# provider's key, would be in the job log (log_url, installer/lib/prompts.sh).
 FAILED_RPC_CHECKS=""
 for url in "${HTTP_URL_ARRAY[@]}"; do
     if ! check_rpc_url "$url" "http"; then
-        FAILED_RPC_CHECKS="${FAILED_RPC_CHECKS}\n  HTTP: $url"
+        FAILED_RPC_CHECKS="${FAILED_RPC_CHECKS}\n  HTTP: $(log_url "$url")"
     fi
 done
 
 for url in "${WS_URL_ARRAY[@]}"; do
     if ! check_rpc_url "$url" "ws"; then
-        FAILED_RPC_CHECKS="${FAILED_RPC_CHECKS}\n  WS:   $url"
+        FAILED_RPC_CHECKS="${FAILED_RPC_CHECKS}\n  WS:   $(log_url "$url")"
     fi
 done
 
