@@ -3,7 +3,8 @@
  * so tests can drive them.
  *
  *   POST /evaluate  the Chainlink bridge's call (handlers/evaluateHandler.js), and the health job's
- *                   (a body with data.healthKey: health/healthHandler.js)
+ *                   (a body with data.healthKey: health/healthHandler.js) and the pause job's
+ *                   (data.pauseKey: the same file)
  *   GET  /version   version self-report for the doctor and debugging
  *   GET  /health    liveness, the code-review mode (trust, readiness) and the canary fault switch
  */
@@ -15,7 +16,7 @@ const { collectVersionInfo } = require('./utils/versionInfo');
 const { getCodeReviewConfig, describeCodeReviewConfig } = require('./codeReview/config');
 const { describeCanaryFault } = require('./canaryFault');
 const { serverTimeoutMs } = require('./utils/serverTimeout');
-const { createHealthHandler, isHealthRequest } = require('./health/healthHandler');
+const { createHealthHandler, isHealthRequest, createPauseHandler, isPauseRequest } = require('./health/healthHandler');
 const { createAsyncRuns } = require('./services/asyncRuns');
 
 const SERVICE = 'verdikta-external-adapter';
@@ -39,8 +40,12 @@ function isLocalPeer(req) {
  */
 function createApp(options = {}) {
   const evaluateHandler = (typeof options === 'function' ? options : options.evaluateHandler) || require('./handlers/evaluateHandler');
+  // Whether the arbiter can evaluate (health/readiness.js): index.js passes the running state.
+  const readiness = (typeof options === 'object' && options.readiness) || null;
   const healthHandler = (typeof options === 'object' && options.healthHandler) ||
-    createHealthHandler({ logger: evaluateHandler.logger });
+    createHealthHandler({ logger: evaluateHandler.logger, readiness });
+  const pauseHandler = (typeof options === 'object' && options.pauseHandler) ||
+    createPauseHandler({ logger: evaluateHandler.logger, readiness });
   const asyncRuns = (typeof options === 'object' && options.asyncRuns) ||
     createAsyncRuns({ evaluate: evaluateHandler, logger: evaluateHandler.logger });
   const localPeer = (typeof options === 'object' && options.isLocalPeer) || isLocalPeer;
@@ -59,7 +64,9 @@ function createApp(options = {}) {
       ipfsFetchCache: evaluateHandler.fetchCache ? evaluateHandler.fetchCache.stats() : null,
       asyncEvaluations: asyncRuns.stats(),
       codeReview: describeCodeReviewConfig(getCodeReviewConfig()),
-      canaryFault: describeCanaryFault()
+      canaryFault: describeCanaryFault(),
+      // can this arbiter evaluate, and if not why (health/readiness.js); null when not running
+      readiness: readiness ? readiness.describe() : null
     });
   });
 
@@ -70,7 +77,9 @@ function createApp(options = {}) {
       status: 'ok',
       service: SERVICE,
       codeReview: describeCodeReviewConfig(getCodeReviewConfig()),
-      canaryFault: describeCanaryFault()
+      canaryFault: describeCanaryFault(),
+      // only whether it can evaluate; the reason and the models are for this host (/version)
+      ready: readiness ? readiness.status().ready : true
     });
   });
 
@@ -80,6 +89,10 @@ function createApp(options = {}) {
     try {
       if (isHealthRequest(req.body)) {
         const result = await healthHandler(req.body);
+        return res.status(result.statusCode || 200).json(result);
+      }
+      if (isPauseRequest(req.body)) {
+        const result = await pauseHandler(req.body);
         return res.status(result.statusCode || 200).json(result);
       }
       // A commit the node asked to be answered asynchronously (its bridge task is async and it gave

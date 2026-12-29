@@ -78,8 +78,10 @@ function errored(id, statusCode, error) {
 
 /**
  * @param {{ dir?: string, logger?: object, now?: () => number, inFlightMs?: number, rotateMargin?: number,
- *   chainLength?: number, retainMs?: number, staleGraceMs?: number }} [options]
+ *   chainLength?: number, retainMs?: number, staleGraceMs?: number, readiness?: { status: () => { ready: boolean, reason: string|null } } }} [options]
  *   chainLength: values in a chain made for a re-sync
+ *   readiness: whether the arbiter can evaluate (health/readiness.js). While it cannot, no call is
+ *   answered: the keeper freezes the arbiter, which is the point. Absent: always ready.
  */
 function createHealthHandler(options = {}) {
   const dir = options.dir || defaultDir();
@@ -127,6 +129,10 @@ function createHealthHandler(options = {}) {
     const head = parseBytes32(data.head);
     if (!key || !head) return errored(id, 400, 'healthKey and head must be bytes32');
     const tag = `[health ${key.slice(0, 10)}…]`;
+
+    // Before anything is read or handed out: an arbiter that cannot evaluate leaves the call open.
+    const state = options.readiness ? options.readiness.status() : null;
+    if (state && !state.ready) return skip(id, `not ready: ${state.reason}`);
 
     let kc;
     try {
@@ -193,9 +199,56 @@ function createHealthHandler(options = {}) {
   };
 }
 
+/**
+ * The pause job's question (chainlink-node/pauseJobSpec): should this arbiter's pause change?
+ *
+ *   { "id": <externalJobID>, "data": { "pauseKey": "0x<64 hex>", "paused": bool, "byNode": bool } }
+ *   -> { "data": { "act": true, "paused": true|false } }   send setPaused(key, paused)
+ *   -> { "data": { "act": false, "reason": "..." } }
+ *
+ * `paused` and `byNode` are the keeper's pauseOf(key), read by the job. Not ready and not paused:
+ * pause, so that the arbiter is out of selection at once and not only after its next call goes
+ * unanswered. Ready and under a pause a node key set: lift it. A pause the owner set is never
+ * touched (the keeper would refuse a node key anyway). The job runs every few seconds, so a change
+ * asked for less than `inFlightMs` ago is not asked for again.
+ *
+ * @param {{ readiness?: object, now?: () => number, inFlightMs?: number, logger?: object }} [options]
+ */
+function createPauseHandler(options = {}) {
+  const now = options.now || Date.now;
+  const inFlightMs = options.inFlightMs ?? IN_FLIGHT_MS;
+  const logger = options.logger || { info() {}, warn() {}, error() {} };
+  const asked = new Map();       // key -> { paused, at }
+  const no = (id, reason) => ({ jobRunID: id, statusCode: 200, status: 'success', data: { act: false, reason } });
+  return async function pauseHandler(request) {
+    const id = request?.id;
+    const data = request?.data || {};
+    const key = parseBytes32(data.pauseKey);
+    if (!key || typeof data.paused !== 'boolean' || typeof data.byNode !== 'boolean') {
+      return errored(id, 400, 'pauseKey must be bytes32, paused and byNode booleans');
+    }
+    const state = options.readiness ? options.readiness.status() : { ready: true, enabled: false };
+    if (state.enabled === false) return no(id, 'the readiness check is off');
+    let want = null;
+    if (!state.ready && !data.paused) want = true;
+    else if (state.ready && data.paused && data.byNode) want = false;
+    if (want === null) return no(id, state.ready ? (data.paused ? 'paused by the owner' : 'ready') : 'already paused');
+    const last = asked.get(key);
+    if (last && last.paused === want && now() - last.at < inFlightMs) return no(id, 'in flight');
+    asked.set(key, { paused: want, at: now() });
+    logger[want ? 'warn' : 'info'](`[pause ${key.slice(0, 10)}…] ${want ? `pausing: ${state.reason}` : 'lifting this node\'s pause: ready again'}`);
+    return { jobRunID: id, statusCode: 200, status: 'success', data: { act: true, paused: want } };
+  };
+}
+
+/** a bridge request for the pause handler */
+function isPauseRequest(body) {
+  return !!(body && body.data && Object.prototype.hasOwnProperty.call(body.data, 'pauseKey'));
+}
+
 /** a bridge request for this handler, not an evaluation */
 function isHealthRequest(body) {
   return !!(body && body.data && Object.prototype.hasOwnProperty.call(body.data, 'healthKey'));
 }
 
-module.exports = { createHealthHandler, isHealthRequest, parseBytes32, IN_FLIGHT_MS, ROTATE_MARGIN, RETAIN_MS, STALE_GRACE_MS };
+module.exports = { createHealthHandler, isHealthRequest, createPauseHandler, isPauseRequest, parseBytes32, IN_FLIGHT_MS, ROTATE_MARGIN, RETAIN_MS, STALE_GRACE_MS };

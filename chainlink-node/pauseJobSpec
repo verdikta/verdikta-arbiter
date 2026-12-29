@@ -1,0 +1,46 @@
+type = "cron"
+schemaVersion = 1
+name = "{JOB_NAME} pause"
+schedule = "CRON_TZ=UTC */15 * * * * *"
+maxTaskDuration = "30s"
+# Pauses this arbiter while its adapter cannot evaluate, and lifts that pause when it can again
+# (external-adapter/src/health/readiness.js; verdikta-dispatcher TODO, next iteration, item 6).
+#
+# NOT INSTALLED by the installer, and not to be created against a keeper from before the pause
+# change: there setPaused takes a call only from the operator's owner, pauseOf does not exist, and
+# every run of this job would fail. It needs the keeper with setPaused for authorized senders,
+# ArbiterPaused and pauseOf(key) (in the dispatcher's source since 2026-12-29, not deployed).
+# Not run on a node yet: the adapter's side is tested, this file is not.
+#
+# The health job (healthJobSpec) already takes an arbiter that cannot evaluate out of selection:
+# its calls are left unanswered and the keeper freezes it. That costs one more draw, the one whose
+# call goes unanswered. This job stops the draws at once. Each run reads the keeper's pauseOf(key)
+# and asks the adapter whether the pause should change; the adapter answers act = true with the
+# state to set only when it should (not ready and not paused; ready and paused by a node key).
+# A pause the arbiter's owner set is never touched: the keeper refuses a node key that lifts it.
+observationSource = """
+    state_data   [type="ethabiencode" abi="pauseOf(bytes32 key)" data="{\\"key\\": \\"{ARBITER_KEY}\\"}"]
+    state_call   [type="ethcall" contract="{KEEPER_ADDRESS}" data="$(state_data)" evmChainID="<CHAIN_ID>" block="latest" gas="200000"]
+    state        [type="ethabidecode" abi="bool paused, uint40 since, bool byNode" data="$(state_call)"]
+
+    fetch        [type="bridge"
+                  name="verdikta-ai"
+                  headers="[\\\"Authorization\\\", \\\"Bearer {EA_API_TOKEN}\\\"]"
+                  timeout="20s"
+                  requestData="{\\"id\\": $(jobSpec.externalJobID), \\"data\\": {\\"pauseKey\\": \\"{ARBITER_KEY}\\", \\"paused\\": $(state.paused), \\"byNode\\": $(state.byNode)}}"]
+    parse_act    [type="jsonparse" path="data,act" data="$(fetch)"]
+    act          [type="conditional" data="$(parse_act)"]
+    parse_paused [type="jsonparse" path="data,paused" data="$(fetch)"]
+
+    encode_tx    [type="ethabiencode"
+                  abi="setPaused(bytes32 key, bool paused)"
+                  data="{\\"key\\": \\"{ARBITER_KEY}\\", \\"paused\\": $(parse_paused)}"]
+    submit_tx    [type="ethtx"
+                  to="{KEEPER_ADDRESS}"
+                  data="$(encode_tx)"
+                  gasLimit="1500000"
+                  minConfirmations="1"
+                  evmChainID="<CHAIN_ID>"]
+
+    state_data -> state_call -> state -> fetch -> parse_act -> act -> parse_paused -> encode_tx -> submit_tx
+"""

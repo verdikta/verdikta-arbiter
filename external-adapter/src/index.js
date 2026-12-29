@@ -50,8 +50,45 @@ if (process.env.EA_API_TOKEN === process.env.AI_NODE_API_TOKEN) {
 const { createApp, createHttpServer } = require('./app');
 const { listenArgs } = require('./utils/listenArgs');
 
+// Whether this arbiter can evaluate (health/readiness.js): the AI Node answers, and, when
+// READINESS_CLASSES names the arbiter's classes, their models do. While it cannot, health calls are
+// left unanswered. READINESS=off turns it off.
+const axios = require('axios');
+const config = require('./config');
+const readinessLib = require('./health/readiness');
+let readiness = null;
+try {
+  const settings = readinessLib.settingsFromEnv(process.env);
+  const aiNode = axios.create({ baseURL: config.ai.nodeUrl, maxRedirects: 0 });
+  readiness = readinessLib.createReadiness({
+    settings,
+    logger: console,
+    checkAiNode: async () => { await aiNode.get('/api/health', { timeout: readinessLib.DEFAULTS.probeTimeoutMs }); },
+    probeModels: async (models) => {
+      const res = await aiNode.post('/api/probe', { models, timeoutMs: readinessLib.DEFAULTS.modelTimeoutMs }, {
+        timeout: readinessLib.DEFAULTS.modelTimeoutMs + 10_000,
+        headers: { Authorization: `Bearer ${process.env.AI_NODE_API_TOKEN}` },
+      });
+      return res.data && res.data.results;
+    },
+    classModels: (id) => {
+      const { classMap } = require('@verdikta/common');
+      const cls = classMap.getClass(Number(id)) || classMap.getClass(id);
+      return cls && Array.isArray(cls.models) ? cls.models.map((m) => ({ provider: m.provider, model: m.model })) : null;
+    },
+  });
+  readinessLib.setCurrent(readiness);
+  readiness.start();
+  console.log(settings.enabled
+    ? `Readiness check: the AI Node every ${settings.probeSeconds} s` + (settings.classes.length ? `; the models of class ${settings.classes.join(', ')} every ${settings.modelProbeSeconds} s` : '; no model probes (READINESS_CLASSES is not set)')
+    : 'Readiness check: off (READINESS=off)');
+} catch (e) {
+  // a bad setting must not stop the adapter: it runs as before, always answering
+  console.error(`Readiness check not started: ${e.message}`);
+}
+
 // Routes (POST /evaluate, GET /version, GET /health) live in app.js.
-const app = createApp();
+const app = createApp({ readiness });
 
 // The connection limit and the socket timeout (SERVER_TIMEOUT, 840 s by default).
 const server = createHttpServer(app);

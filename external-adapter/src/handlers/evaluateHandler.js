@@ -33,6 +33,7 @@ const {
 const codeReviewMode = require('../codeReview');
 const { getCodeReviewConfig, devTrustActive } = require('../codeReview/config');
 const { roundDeadlineAt, deadlineMsFor, COMMIT_RESERVE_MS } = require('../codeReview/time');
+const { getCurrent: getReadiness } = require('../health/readiness');
 const { addendumForLog, redactMachineLines } = require('../codeReview/addendum');
 const { describeCanaryFault } = require('../canaryFault');
 const { fence, oneLine, addendumSection } = require('../utils/promptFence');
@@ -527,6 +528,18 @@ const evaluate = async (received, options = {}) => {
       name: error.name,
       code: error.code
     });
+
+    // A commit that ends in an error leaves its seat without a commit. The readiness state brings
+    // its next model probe forward and, if the arbiter turns out unable to evaluate, does not let
+    // it answer health calls again before this round's deadline (health/readiness.js). The request
+    // itself changes nothing else there.
+    if (modeString === '1') {
+      const readiness = getReadiness();
+      if (readiness) {
+        readiness.evaluationFailed();
+        readiness.commitFailed(roundAt);
+      }
+    }
 
     // A malformed archive on the errored path (the primary, or one the library's
     // parser rejected) must not be served from cache to the next job either.

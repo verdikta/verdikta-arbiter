@@ -102,3 +102,35 @@ describe('POST /evaluate', () => {
     expect(res.body.jobRunID).toBe('x');
   });
 });
+
+// Whether the arbiter can evaluate (health/readiness.js), as the routes show and use it.
+describe('readiness in the routes', () => {
+  const auth = `Bearer ${process.env.EA_API_TOKEN}`;
+  const notReady = {
+    status: () => ({ ready: false, enabled: true, reason: 'the AI Node does not answer' }),
+    describe: () => ({ ready: false, enabled: true, reason: 'the AI Node does not answer', modelsDown: [] })
+  };
+
+  it('GET /health gives only whether it can evaluate; GET /version gives a local caller the reason', async () => {
+    expect((await supertest(createApp()).get('/health')).body.ready).toBe(true);          // no readiness state: ready
+    const app = createApp({ readiness: notReady, isLocalPeer: () => true });
+    const health = (await supertest(app).get('/health')).body;
+    expect(health.ready).toBe(false);
+    expect(JSON.stringify(health)).not.toMatch(/AI Node/);
+    expect((await supertest(app).get('/version')).body.readiness).toMatchObject({ ready: false, reason: 'the AI Node does not answer' });
+    const far = createApp({ readiness: notReady, isLocalPeer: () => false });
+    expect((await supertest(far).get('/version')).body.readiness).toBeUndefined();
+  });
+
+  it('POST /evaluate answers the pause job, behind the service credential, and leaves a health call open', async () => {
+    const app = createApp({ readiness: notReady });
+    const key = '0x' + '33'.repeat(32);
+    const body = { id: 'p', data: { pauseKey: key, paused: false, byNode: false } };
+    expect((await supertest(app).post('/evaluate').send(body)).status).toBe(401);
+    const res = await supertest(app).post('/evaluate').set('Authorization', auth).send(body);
+    expect(res.status).toBe(200);
+    expect(res.body.data).toEqual({ act: true, paused: true });
+    const call = await supertest(app).post('/evaluate').set('Authorization', auth).send({ id: 'h', data: { healthKey: key, head: key } });
+    expect(call.body.data).toEqual({ answer: false, reason: 'not ready: the AI Node does not answer' });
+  });
+});

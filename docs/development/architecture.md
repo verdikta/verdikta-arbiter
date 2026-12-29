@@ -87,6 +87,7 @@ interface RankAndJustifyOutput {
 - `POST /api/rank-and-justify` - Core deliberation: runs the model panel, aggregates weighted scores (summing to 1,000,000), and generates a justification
 - `POST /api/generate` - Single-model generation; `GET /api/generate` lists available providers/models
 - `GET /api/health` - Health check
+- `POST /api/probe` - Does each named model answer now? One small real request per model, for the adapter's readiness check
 - `GET /api/test-hyperbolic` - Hyperbolic provider connectivity probe
 
 ### External Adapter (`external-adapter/`)
@@ -120,6 +121,7 @@ app.post('/evaluate', async (req, res) => {
 - IPFS evidence retrieval (via `@verdikta/common`) and justification upload (Pinata JWT)
 - Commit-reveal support (modes 0/1/2) so aggregated oracles can't copy each other
 - Health-call answers for the v2 keeper: the next value of the job's hash chain (`src/health/`)
+- Readiness: no health answer while the arbiter cannot evaluate (`src/health/readiness.js`, below)
 - Calls the AI Node's `/api/rank-and-justify`, formats scores + CID for the Chainlink job
 - Retry logic with provider-error short-circuit
 - Multi-CID archive support
@@ -500,3 +502,68 @@ arbiter may hold several slots (answering, paid and scored once per slot).
 
 This architecture provides a robust, decentralized foundation for AI-powered
 arbitration while maintaining security and performance standards.
+
+## Readiness: an arbiter that cannot evaluate steps aside
+
+The health job answers the keeper's calls from the hash chain alone. Without more, an arbiter whose
+AI provider is gone stays selectable: it is drawn, fails its commits and is charged for each seat.
+The External Adapter therefore keeps a readiness state (`external-adapter/src/health/readiness.js`)
+and leaves health calls unanswered while the arbiter cannot evaluate. The keeper freezes it 60 s
+after its next call. A frozen arbiter is not drawn, and a seat it held without a commit when the
+round ended is not scored.
+
+**What is checked.**
+
+| Signal | How | Cost |
+|---|---|---|
+| The AI Node answers | `GET /api/health` every `READINESS_PROBE_SECONDS` (30) | none |
+| The models answer | `POST /api/probe` with the models of the classes in `READINESS_CLASSES`, every `READINESS_MODEL_PROBE_SECONDS` (300) | a few tokens per model and probe |
+
+The model signal is off until `READINESS_CLASSES` is set (for example `128,131`: the classes the
+arbiter is registered in; the models come from `@verdikta/common`'s class map). The arbiter is not
+ready when every model of one provider in one of those classes is down. One model missing among
+others of its provider is reported and stays ready, since the AI Node goes on with the models that
+answer, down to its own minimum; `READINESS_STRICT=1` makes any model down count. Between full
+probes, the providers with a model down are probed at every tick, so an outage is followed closely
+and a recovery is seen soon.
+
+A signal is lost after `READINESS_FAILS` (3) failures in a row and regained after
+`READINESS_RECOVERIES` (3) successes in a row. With the defaults an AI Node that stops is noticed
+after about 90 s.
+
+**What a request cannot do.** Nothing a requester sends changes the state. A failed evaluation
+only brings the next model probe forward. Otherwise a request that names a model nobody has would
+take arbiters out of selection.
+
+**Coming back.** An arbiter that unfreezes before the deadline of a round in which it holds a seat
+without a commit is scored for that seat. A commit that ends in an error is remembered with its
+round's deadline, and the arbiter is not ready again before the last such deadline (three hours at
+most). Reveals are not affected: they need the stored result, not the provider.
+
+**Where to see it.** `GET /health` on the adapter gives `ready`. `GET /version`, from the host,
+gives the reason, the models that are down and the time it waits for. The adapter's log says
+`[readiness] NOT READY: ...` and `[readiness] ready` at each change.
+
+**Settings** (the adapter's `.env`):
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `READINESS` | `on` | `off`: always ready, no probes |
+| `READINESS_CLASSES` | unset | class ids whose models are probed |
+| `READINESS_STRICT` | unset | `1`: any model down is not ready |
+| `READINESS_PROBE_SECONDS` | 30 | the AI Node probe, and the tick |
+| `READINESS_MODEL_PROBE_SECONDS` | 300 | the full model probe |
+| `READINESS_FAILS`, `READINESS_RECOVERIES` | 3, 3 | answers in a row to lose and regain a signal |
+
+**Limits.** A round whose deadline falls before the freeze takes hold can still cost the seat's
+penalty. A provider that fails only on real work (a quota that small probes pass, an input type)
+is not seen. The freeze is the arbiter's, not a class's: one lost provider takes the arbiter out
+of all its classes.
+
+**The pause job (not installed).** `chainlink-node/pauseJobSpec` goes one step further: while the
+arbiter is not ready it calls the keeper's `setPaused(key, true)` from the node's own key, which
+ends selection at once and not only after a call has gone unanswered, and it lifts that pause when
+the arbiter is ready again. It needs the keeper with `setPaused` for authorized senders and
+`pauseOf` (in the dispatcher's source, not deployed), so the installer does not create it, and it
+has not been run on a node. The adapter's side (`createPauseHandler` in
+`src/health/healthHandler.js`) is tested.

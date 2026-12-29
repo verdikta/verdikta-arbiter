@@ -263,6 +263,14 @@ operator's point of view:
   health job (`chainlink-node/healthJobSpec`, one per arbiter job, created by the installer) answers
   each within `callDeadline` (60 s) with the next value of the job's hash chain. A job that misses it
   is frozen (never selected) until it answers. `arbiter-doctor.sh` reports pending health calls.
+- **Step aside when it cannot evaluate.** The External Adapter checks whether the arbiter can
+  evaluate: the AI Node answers, and, when `READINESS_CLASSES` names the classes the arbiter is
+  registered in, the models of those classes do. While it cannot, the adapter leaves health calls
+  unanswered, so the keeper freezes the arbiter: it is not drawn, and a seat it held without a
+  commit is not scored. It answers again when it can evaluate, and not before the deadline of a
+  round whose commit failed. See "Readiness" in `docs/development/architecture.md` for the
+  settings; `READINESS=off` turns it off. `GET /version` on the adapter (from the host) shows the
+  state and the reason.
 - **Commit and reveal** in the v2 format: the commit is
   `keccak256(abi.encode(aggId, operator, scores, salt))`, all 32 bytes, with a 16-byte salt; the
   reveal request is `2:<64 hex>`. The External Adapter on this branch does this; a commit in v1's
