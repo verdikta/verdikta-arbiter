@@ -14,7 +14,7 @@ const modelDescriptions = {
     // OpenAI models
     'gpt-5-2025-08-07': 'Highest quality, most capable',
     'gpt-5-mini-2025-08-07': 'Balanced performance and cost',
-    'gpt-5-nano-2025-08-07': 'Fast and efficient - ⭐ Recommended for justification',
+    'gpt-5-nano-2025-08-07': 'Retired by OpenAI (2026-12): do not use, as a juror or as the justifier',
     
     // Anthropic models
     'claude-sonnet-4-20250514': 'Excellent reasoning capabilities',
@@ -249,31 +249,32 @@ function displayClassIDInfo() {
     }
 }
 
+// The justifier models a release offers are the installer's data:
+// installer/util/justifier-models.json (python3 installer/util/justifier-models.py menu).
+// Until 2026-12 a list was written here, and its first entry, marked as the recommended
+// default, was a model its provider had retired.
 function getJustificationModels() {
-    log('\n🎯 Available Models for Justification Generation:', colors.bright + colors.magenta);
-    log('-'.repeat(50), colors.dim);
-    
-    const justificationModels = [
-        { provider: 'openai', model: 'gpt-5-nano-2025-08-07', description: 'OpenAI GPT-5 Nano (recommended default, fast and efficient)' },
-        { provider: 'openai', model: 'gpt-5-mini-2025-08-07', description: 'OpenAI GPT-5 Mini (balanced performance and cost)' },
-        { provider: 'openai', model: 'gpt-5-2025-08-07', description: 'OpenAI GPT-5 (highest quality, most capable)' },
-        { provider: 'anthropic', model: 'claude-sonnet-4-20250514', description: 'Anthropic Claude Sonnet 4 (excellent reasoning)' },
-        { provider: 'anthropic', model: 'claude-3-7-sonnet-20250219', description: 'Anthropic Claude 3.7 Sonnet (strong performance)' },
-        { provider: 'anthropic', model: 'claude-3-5-haiku-20241022', description: 'Anthropic Claude 3.5 Haiku (fast and economical)' },
-        { provider: 'ollama', model: 'gemma3n:e4b', description: 'Ollama Gemma 3N (recommended for OSS, efficient)' },
-        { provider: 'ollama', model: 'deepseek-r1:8b', description: 'Ollama DeepSeek R1 (good reasoning, free)' },
-        { provider: 'ollama', model: 'llama3.1:8b', description: 'Ollama Llama 3.1 8B (reliable, free)' }
+    const fs = require('fs');
+    const path = require('path');
+    const candidates = [
+        path.join(__dirname, '..', '..', '..', 'installer', 'util', 'justifier-models.json'),
+        path.join(__dirname, '..', '..', '..', 'justifier-models.json'),
     ];
-
-    justificationModels.forEach((model, index) => {
-        const providerColor = model.provider === 'openai' ? colors.green :
-                            model.provider === 'anthropic' ? colors.magenta :
-                            colors.yellow;
-        log(`${index + 1}. ${model.provider.toUpperCase()}: ${model.model}`, providerColor);
-        log(`   ${model.description}`, colors.dim);
-    });
-
-    return justificationModels;
+    for (const file of candidates) {
+        try {
+            const listing = JSON.parse(fs.readFileSync(file, 'utf8'));
+            if (listing && Array.isArray(listing.models)) {
+                return listing.models.map((m) => ({
+                    provider: String(m.provider).toLowerCase(),
+                    model: m.model,
+                    description: m.label || '',
+                }));
+            }
+        } catch (error) {
+            // not here: the next place
+        }
+    }
+    return [];
 }
 
 // Export functions for use in other scripts

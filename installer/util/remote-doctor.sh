@@ -1022,7 +1022,7 @@ check_ai_node() {
         justifier=$(grep -E '^JUSTIFIER_MODEL=' "$ai_env_local" | head -1 | cut -d= -f2- | tr -d '"' | tr -d "'")
         if [ -z "$justifier" ]; then
             emit FAIL ai.justifier_model "JUSTIFIER_MODEL not set in ai-node/.env.local" \
-                 "Run $INSTALL_DIR/update-justifier-model.sh to set it (e.g. OpenAI:gpt-5-nano-2025-08-07)."
+                 "Run $INSTALL_DIR/update-justifier-model.sh to set it (it lists the models this release offers)."
         elif [[ "$justifier" != *:* ]]; then
             emit FAIL ai.justifier_model "JUSTIFIER_MODEL='$justifier' is malformed (missing ':')" \
                  "Format must be Provider:model-name. Run $INSTALL_DIR/update-justifier-model.sh."
@@ -1046,7 +1046,7 @@ check_ai_node() {
                         fi
                     else
                         emit FAIL ai.justifier_model "JUSTIFIER_MODEL=$justifier  but Ollama daemon NOT reachable at :11434" \
-                             "Ollama is local-only — start it + pull the model, OR switch to a non-Ollama class via $INSTALL_DIR/update-justifier-model.sh (e.g. OpenAI:gpt-5-nano-2025-08-07)."
+                             "Ollama is local-only — start it + pull the model, OR switch to a non-Ollama class via $INSTALL_DIR/update-justifier-model.sh (it lists the models this release offers)."
                     fi
                     ;;
                 *)
