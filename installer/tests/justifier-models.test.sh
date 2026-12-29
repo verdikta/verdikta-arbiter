@@ -155,12 +155,13 @@ printf 'JUSTIFIER_MODEL=%s\nAI_NODE_API_TOKEN=%s\nOPENAI_API_KEY=k\n' "$RETIRED"
 # As the installer writes it: every provider's line, empty where no key was given.
 printf 'OPENAI_API_KEY="k"\nANTHROPIC_API_KEY=""\nHYPERBOLIC_API_KEY=""\nXAI_API_KEY=""\nOPENROUTER_API_KEY=""\n' > "$N/installer/.api_keys"
 
-# update-justifier-model.sh refuses to set it, and sets an offered one.
-out=$(bash "$ROOT/util/update-justifier-model.sh" --install-dir "$N" --dry-run --model "$RETIRED" 2>&1); rc=$?
+# update-justifier-model.sh refuses to set it, and sets an offered one. (Standard input is closed:
+# the tool asks at a terminal when it is given no model, and a broken list must fail here, not wait.)
+out=$(bash "$ROOT/util/update-justifier-model.sh" --install-dir "$N" --dry-run --model "$RETIRED" </dev/null 2>&1); rc=$?
 is "the tool refuses the retired model" "$rc" "1"
 has "the tool says why" "$out" "was retired by its provider"
 has "the tool names the replacement" "$out" "$use"
-out=$(bash "$ROOT/util/update-justifier-model.sh" --install-dir "$N" --dry-run --model "$first" 2>&1); rc=$?
+out=$(bash "$ROOT/util/update-justifier-model.sh" --install-dir "$N" --dry-run --model "$first" </dev/null 2>&1); rc=$?
 is "the tool takes an offered model" "$rc" "0"
 out=$(printf '\n' | bash "$ROOT/util/update-justifier-model.sh" --install-dir "$N" --dry-run 2>&1)
 has "the tool lists what this release offers" "$out" "$first"
@@ -185,6 +186,25 @@ out=$(doctor "$O")
 has "doctor: without the list the model is judged as before" "$out" "^PASS	ai.justifier_model"
 # The doctor still calls no model for this.
 printf '%s\n' "$fn" "$block" | grep -Eq 'api/generate|justifier-check.sh"? *(--|$)' && bad "the doctor's justifier check calls a model" || ok
+
+# The upgrade says so too, whatever its questions are answered with: its real lines, under its
+# own `set -e` and an ERR trap like its own (a failing plain command there ends the upgrade).
+block=$(awk '/^    AI_NODE_ENV_LOCAL="\$TARGET_DIR\/ai-node\/.env.local"$/{p=1} /^    NEW_JUSTIFIER=""$/{p=0} p{print}' "$ROOT/bin/upgrade-arbiter.sh")
+[ -n "$block" ] && ok || bad "could not extract the upgrade's justifier lines"
+upgrade_says() { # upgrade_says MODEL
+    printf 'JUSTIFIER_MODEL=%s\n' "$1" > "$N/ai-node/.env.local"
+    TARGET_DIR="$N" UTIL_DIR="$ROOT/util" bash -c 'set -e; trap "echo TRAP-FIRED" ERR; RED=; YELLOW=; BLUE=; NC=; '"$block"'
+echo REACHED-END' 2>&1
+}
+out=$(upgrade_says "$RETIRED")
+has "upgrade: a retired justifier is said in capitals" "$out" "JUSTIFIER MODEL RETIRED: $RETIRED was retired by its provider"
+has "upgrade: with the command that changes it" "$out" "update-justifier-model.sh --model \"$use\""
+has "upgrade: the lines end without the trap" "$out" "REACHED-END"
+hasnt "upgrade: the ERR trap does not fire" "$out" "TRAP-FIRED"
+out=$(upgrade_says "$first")
+hasnt "upgrade: an offered justifier gets no such line" "$out" "RETIRED"
+has "upgrade: an offered justifier: the lines end" "$out" "REACHED-END"
+hasnt "upgrade: an offered justifier: the ERR trap does not fire" "$out" "TRAP-FIRED"
 
 ############################################
 # justifier-check.sh: one question to the AI Node

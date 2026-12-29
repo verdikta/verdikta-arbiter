@@ -84,7 +84,7 @@ out=$(bash -c "export VERDIKTA_UNATTENDED=1; source $LIB; log_url 'https://rpc.e
 out=$(bash -c "source $LIB; log_url 'https://rpc.example.test/v3/$STANDIN'"); [ "$out" = "https://rpc.example.test/v3/$STANDIN" ] && pass=$((pass+1)) || { fail=$((fail+1)); echo "FAIL: log_url at a terminal changed what the operator sees"; }
 # No install-path script prints an RPC address but through log_url (the lines 2026-12-29 found, and their kin).
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-leaks=$(grep -nE 'echo .*(HTTP|WS)[: =]+ *\$\{?(url|HTTP_URL_ARRAY|WS_URL_ARRAY|_display_http|_display_ws)' "$ROOT/bin/install.sh" "$ROOT/bin/setup-environment.sh" "$ROOT/bin/upgrade-arbiter.sh" "$ROOT/util/update-rpc-endpoints.sh" || true)
+leaks=$(grep -nE '(HTTP|WS)( [0-9$()+a-z]*)?[: =]+ *\$\{?(url|HTTP_URL_ARRAY|WS_URL_ARRAY|_display_http|_display_ws)' "$ROOT/bin/install.sh" "$ROOT/bin/setup-environment.sh" "$ROOT/bin/upgrade-arbiter.sh" "$ROOT/util/update-rpc-endpoints.sh" || true)
 [ -z "$leaks" ] && pass=$((pass+1)) || { fail=$((fail+1)); echo "FAIL: an address is printed whole: $leaks"; }
 echo "pass=$pass fail=$fail"
 # Until 2026-12-29 this file ended with the line above, and a failed case never failed the run.

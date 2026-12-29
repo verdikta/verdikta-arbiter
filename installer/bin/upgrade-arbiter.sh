@@ -1281,13 +1281,13 @@ IFS=';' read -r -a WS_URL_ARRAY <<< "$RPC_WS_URLS"
 FAILED_RPC_CHECKS=""
 for url in "${HTTP_URL_ARRAY[@]}"; do
     if ! check_rpc_url "$url" "http"; then
-        FAILED_RPC_CHECKS="${FAILED_RPC_CHECKS}\n  HTTP: $url"
+        FAILED_RPC_CHECKS="${FAILED_RPC_CHECKS}\n  HTTP: $(log_url "$url")"
     fi
 done
 
 for url in "${WS_URL_ARRAY[@]}"; do
     if ! check_rpc_url "$url" "ws"; then
-        FAILED_RPC_CHECKS="${FAILED_RPC_CHECKS}\n  WS:   $url"
+        FAILED_RPC_CHECKS="${FAILED_RPC_CHECKS}\n  WS:   $(log_url "$url")"
     fi
 done
 

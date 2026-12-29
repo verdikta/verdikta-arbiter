@@ -610,7 +610,8 @@ the stake and hash chains) / `unregister-oracle.sh` (`requestExit`, rerun after 
 `apply-chainlink-loopback.sh` (port exposure, below),
 `regenerate-chainlink-config.sh` / `apply-chainlink-finality-tolerance.sh` (Chainlink config from the template, §8),
 `job-template.cjs` (`node job-template.cjs check|apply`: this release's job template on the live
-jobs, under their own ids, §8).
+jobs, under their own ids, §8), `justifier-check.sh` (asks the configured justifier one question, §8)
+and `justifier-models.py` / `.json` (the justifier models this release offers).
 
 **The doctor's log text goes through `redact_log`.** Chainlink logs to stderr,
 with its RPC URLs whole and the provider keys in their paths; the doctor once
@@ -1080,6 +1081,58 @@ key raises a watchdog alert").
   `job-template.cjs` does not touch), both after the restart.
   `migrate-operator.sh` reads the v1 keeper's registry and stops at its plan on
   a v2 keeper (`lib/migration.js`).
+- **Node.js reaches a fresh server in step 2, and only `installer/lib/node-env.sh` carries it
+  to the rest.** `setup-environment.sh` installs it through nvm into its own shell. `install.sh`
+  runs each step as a child `bash`, and until 2026-12-29 neither its own `node` calls nor
+  `configure-node.sh` (step 8) loaded nvm: the first unattended install of a server that had
+  never had nvm ended with `configure-node.sh: line 72: node: command not found`, exit 127, by
+  agent or by hand (every earlier install had an nvm from before). On the way `install.sh` had
+  skipped the `@verdikta/common` update with a warning that named no reason. `install.sh` now
+  calls `require_node_env` right after step 2, so every later step inherits the PATH, and
+  before step 9 for `--resume-registration`; `configure-node.sh` calls it too, for a run by
+  hand. A script that calls `node`, `npm` or `npx` does the same: it never assumes the caller's
+  PATH. "Runs" is `node --version` succeeding, and nvm.sh is read with `set -e` and `set -u`
+  off (it is written for neither). `install-node-path.test.sh` runs the real `install.sh` and
+  `configure-node.sh` with no node on PATH and no nvm in HOME, and holds the run without the
+  loader calls, which ends as the real one did. Run once for real in a clean Ubuntu 22.04
+  container (2026-12-29; real nvm, Node.js and Chainlink 2.23.0, a local chain in place of Base
+  Sepolia): this release ends with exit 0 after its nine steps, the one before it with exit 127
+  at step 8. **There is no resume at a failed step.** A second `install.sh` removes
+  `installer/.contracts` and deploys a new operator contract; `--resume-registration` skips
+  steps 1 to 8 and leaves out the key funding and the sandbox. An install that failed at step 8
+  is finished on its first contract by running `configure-node.sh` by hand and then
+  `--resume-registration` (`installer/docs/installation/unattended.md`, "If an install stops
+  part way"; done once in that container).
+- **An unattended run's log holds no address** (`_va_public`, `log_url` in
+  `installer/lib/prompts.sh`). `prompt_value` echoed its answer whole, so the two RPC lists of
+  an install were in the job log with the provider's key (2026-12-29); the upgrade's and
+  `update-rpc-endpoints.sh`'s questions also carry the node's current lists in their own
+  text. An answer with `://` in it is written `(provided, N chars)`, a question's addresses
+  `(address hidden)`, and an endpoint a script lists is named by its host in an unattended
+  run. A new place that prints an endpoint goes through `log_url`. `prompts-lib.test.sh`
+  (which ended with an `echo` until then, so a failed case never failed the run).
+- **The justifier models a release offers are data: `installer/util/justifier-models.json`.**
+  The install's menu was ten `echo` lines, and its first, the default of every unattended
+  install, was `gpt-5-nano-2025-08-07`, which OpenAI retired in December 2026: a node
+  installed with it registers and then fails every code-review claim at the justifier
+  (`CODE_REVIEW_JUSTIFIER_FAILED`) and writes no justification for anything else. The file
+  holds the models offered, in menu order, and the ones known to be retired;
+  `justifier-models.py` reads it for the shell (python3 only: `validate-answers.sh` runs
+  before anything is installed). `installer/lib/justifier.sh` asks (a choice number or
+  `Provider:model`, at the prompt and in `VA_JUSTIFICATION_MODEL`); the default is the first
+  model one of the operator's keys serves. `validate-answers.sh`, `update-justifier-model.sh`
+  and the upgrade refuse a retired model, and the doctor's `ai.justifier_model` fails on one.
+  `code-runner/test/unit/justifierModels.test.js` holds every offered model to the models the
+  pinned `@verdikta/common` names for a class or a code class, so a model common drops fails
+  a test at the bump: refresh the file then, and move what a provider retired to `retired`.
+  No script writes a model name of its own (`justifier-models.test.sh` greps for one).
+  **None of this calls a provider.** `justifier-check.sh` does: one short question to the
+  configured justifier through the running AI Node (`POST /api/generate`), PASS / FAIL /
+  UNKNOWN, the reason in its own words and never the provider's. It spends a few tokens, so it
+  is a tool of its own and not a doctor check; a Verdikta agent runs it before it registers
+  a node. Known gap, not fixed here: in text mode the route splits `JUSTIFIER_MODEL` at every
+  colon (`route.ts`, `split(':')`), so an Ollama justifier loses its tag there, while code
+  mode and the check split at the first.
 - `set -e` is used in installer scripts — check exit codes carefully when editing.
 - **`upgrade-arbiter.sh` also has `trap cleanup_on_error ERR`, and the ERR trap
   fires on any failing plain command whether or not errexit is on.** So
