@@ -49,11 +49,43 @@ unattended_mode() {
     [ "$VERDIKTA_UNATTENDED" = "1" ]
 }
 
+# What an unattended run writes about a question goes to a log, and a log is read by more
+# than the operator: a Verdikta agent shows its tail in a chat. An RPC address holds its
+# provider's key in its path or query, a webhook its token, so no address is written out.
+# Until 2026-12-29 prompt_value echoed its value whole, and the two RPC lists of an install
+# were in the job log with their keys; the upgrade's and update-rpc-endpoints.sh's questions
+# also carry the node's CURRENT addresses in their own text ("[...]" defaults).
+#
+#   _va_public TEXT  -> TEXT with every address (scheme://...) replaced by "(address hidden)"
+#   public_url URL   -> scheme://host and "/..." where a path or query was cut off
+#   log_url URL      -> public_url in unattended mode, the URL as it is at a terminal
+_va_public() {
+    printf '%s' "$1" | sed -E 's#[A-Za-z][A-Za-z0-9+.-]*://[^][:space:];,"<>()]*#(address hidden)#g'
+}
+
+public_url() {
+    local url="$1" scheme rest host
+    case "$url" in
+        *://*) scheme="${url%%://*}"; rest="${url#*://}" ;;
+        *) printf '(address hidden)'; return 0 ;;
+    esac
+    host="${rest%%[/?#]*}"
+    if [ "$host" = "$rest" ]; then
+        printf '%s://%s' "$scheme" "${host##*@}"
+    else
+        printf '%s://%s/...' "$scheme" "${host##*@}"
+    fi
+}
+
+log_url() {
+    if unattended_mode; then public_url "$1"; else printf '%s' "$1"; fi
+}
+
 # unattended_fail KEY PROMPT [REASON]
 unattended_fail() {
     local key="$1" prompt="$2" reason="${3:-no answer available}"
     echo "" >&2
-    echo "ERROR (unattended): cannot answer the question: ${prompt}" >&2
+    echo "ERROR (unattended): cannot answer the question: $(_va_public "$prompt")" >&2
     if [ -n "$key" ]; then
         echo "  ${reason}; set ${key} in the answers file (see installer/config/unattended.env.example)." >&2
     else
@@ -67,7 +99,7 @@ unattended_fail() {
 _prompt_eof_fail() {
     local prompt="$1"
     echo "" >&2
-    echo "ERROR: no input available for the question: ${prompt}" >&2
+    echo "ERROR: no input available for the question: $(_va_public "$prompt")" >&2
     echo "  stdin is closed or exhausted. Run interactively, or use --answers FILE / --unattended." >&2
     exit "$UNATTENDED_EXIT_CODE"
 }
@@ -123,7 +155,7 @@ ask_yes_no() {
         else
             unattended_fail "$key" "$prompt"
         fi
-        echo "$prompt (y/n): $normalised  [unattended${key:+: $key}]" >&2
+        echo "$(_va_public "$prompt") (y/n): $normalised  [unattended${key:+: $key}]" >&2
         [ "$normalised" = "y" ]
         return
     fi
@@ -162,11 +194,14 @@ prompt_value() {
         _va_consume "$key" "$prompt"
         value="$(_va_lookup "$key")"
         [ -z "$value" ] && value="$unattended_default"
-        if [ -n "$value" ]; then
-            echo "${prompt}${value}  [unattended${key:+: $key}]" >&2
-        else
-            echo "${prompt}(default)  [unattended${key:+: $key}]" >&2
-        fi
+        # The question without its addresses, and an answer that holds one as a secret's is shown.
+        local shown
+        shown="$(_va_public "$prompt")"
+        case "$value" in
+            "")    echo "${shown}(default)  [unattended${key:+: $key}]" >&2 ;;
+            *://*) echo "${shown}(provided, ${#value} chars)  [unattended${key:+: $key}]" >&2 ;;
+            *)     echo "${shown}${value}  [unattended${key:+: $key}]" >&2 ;;
+        esac
     else
         if ! read -p "$prompt" value; then
             _prompt_eof_fail "$prompt"
@@ -186,9 +221,9 @@ prompt_secret() {
         value="$(_va_lookup "$key")"
         [ -z "$value" ] && value="$unattended_default"
         if [ -n "$value" ]; then
-            echo "${prompt}(provided, ${#value} chars)  [unattended${key:+: $key}]" >&2
+            echo "$(_va_public "$prompt")(provided, ${#value} chars)  [unattended${key:+: $key}]" >&2
         else
-            echo "${prompt}(blank)  [unattended${key:+: $key}]" >&2
+            echo "$(_va_public "$prompt")(blank)  [unattended${key:+: $key}]" >&2
         fi
     else
         if ! read -sp "$prompt" value; then
