@@ -263,9 +263,12 @@ install_docker() {
                 # Update package index
                 sudo apt-get update
                 
-                # Install prerequisites
+                # Install prerequisites. bzip2 is not Docker's: the code-review sandbox unpacks
+                # gVisor with it, a minimal server image has none, and code-review-sandbox.sh
+                # installs no package (apt can restart Docker). Here no Docker exists yet.
                 sudo apt-get install -y \
                     apt-transport-https \
+                    bzip2 \
                     ca-certificates \
                     curl \
                     gnupg \

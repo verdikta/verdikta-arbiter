@@ -2174,6 +2174,9 @@ for _util in \
     common-pin.js \
     code-review-sandbox.sh \
     code-review-check.js \
+    host-check.sh \
+    class-listing.js \
+    class-listing.json \
     apply-chainlink-loopback.sh; do
     if [ -f "$UTIL_DIR/$_util" ]; then
         cp "$UTIL_DIR/$_util" "$TARGET_DIR/$_util"

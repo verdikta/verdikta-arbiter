@@ -712,6 +712,14 @@ self_test() {
         return 1
     fi
     say "${GREEN}Conformance self-test passed.${NC}"
+    # How long the canary's claim run took here, against half the class's floor. The pass above is measured
+    # against the class's cap, twice the floor, so a host can pass and still time out on a floor listing's
+    # claims: said, never a reason to fail (code-review-check.js, canaryTimings).
+    local took
+    took=$(node "$CHECK" timings --install-dir "$INSTALL_DIR" --format text 2>/dev/null)
+    if [ -n "$took" ]; then
+        if printf '%s\n' "$took" | grep -q '^SLOW:'; then warn "$took"; else say "$took"; fi
+    fi
 }
 
 adapter_up() { curl -fsS --max-time 3 http://127.0.0.1:8080/version >/dev/null 2>&1; }

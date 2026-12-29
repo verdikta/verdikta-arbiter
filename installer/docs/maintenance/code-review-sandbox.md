@@ -24,12 +24,52 @@ no package: if something is missing, it says what.
 
 ## Host requirements
 
+- **x86-64.** The class's images are `linux/amd64`.
 - **Dedicated vCPUs, 4 or more**, not shared or burstable.
-- **8 GB of RAM.**
-- **An SSD**, with room for the disk image (above).
+- **16 GB of RAM; 12 GB is the least that works.** The runner admits a run only while the host's available
+  memory covers it and a 1,280 MiB reserve (Chainlink 512, Postgres 256, the AI Node 512). One sandbox is the
+  class's 4,096 MiB and a claim with a fix patch holds two, so 9,472 MiB must be available with the arbiter
+  running (5,376 MiB for a claim without one). On an 8 GB host every claim with a fix patch abstains.
+- **An SSD**, with 60 GB free before the install (the 40 GB disk image, the 10 GB it leaves free, the arbiter).
+- **Ubuntu 20.04 or newer (22.04 or 24.04 for a new server). Ubuntu is the only system this is proven on.**
+  On Debian the installer is known to stop at its Docker step: it adds Docker's Ubuntu package repository,
+  which has no Debian release, and the package index update fails (reproduced on Debian 13, 2026-12-28). The
+  host check says `FAIL` for a Debian host without Docker, `UNPROVEN` for Debian with Docker already there
+  or an older Ubuntu (nobody has run a code-review node on either), and `FAIL` without apt.
+- **`bzip2`, which a minimal server image does not have.** The sandbox's set-up unpacks gVisor with it and
+  installs no package itself (apt can restart Docker). On a fresh host the installer adds it with Docker's
+  own prerequisites. On a host where Docker already runs, install it first, at a quiet moment:
+  `sudo apt-get install -y bzip2`. Of the other tools the set-up uses (`ip`, `curl`, `tar`, `sha512sum`,
+  `fallocate`, `mkfs.ext4`, `mount`, `umount`, `mountpoint`, `findmnt`, `df`), Ubuntu's own minimal images
+  of 22.04 and 24.04 have every one; the host check names any that is missing, with its package.
 
-The conformance self-test that `enable` runs is the gate. A host that passes it can judge claims, and
-one that fails it cannot, whatever its figures. The list above comes from the few hosts measured below.
+**Check the host before you install anything:**
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/verdikta/verdikta-arbiter/beacon/installer/util/host-check.sh
+sudo bash host-check.sh          # --json for a tool; an installed node has it as <install>/host-check.sh
+```
+
+It reads the facts above and runs two speed checks, five times each: the quick check below, and the time one
+process takes to wake another on a second vCPU, which is what a gVisor sandbox does on nearly every system
+call of the code inside it. It installs nothing and removes the temporary directory it works in; with no
+gVisor on the host yet it downloads the pinned release there (and unpacks it with python3 where there is no
+`bzip2`). It ends in one verdict (exit 0, 2, 1):
+
+| Verdict | Quick check | Hand-over on two vCPUs | Meaning |
+|---|---|---|---|
+| `PASS` | 0.5 s or less, and steady | 60 us or less | At or under the hosts that are not short of speed (hand-over 11 to 54 us on five of them; on the one that judges real claims, 0.5 s and 43 us, a claim's run takes 64 to 92 s) |
+| `UNPROVEN` | between | between | Nobody has measured a host here. Or a check could not run |
+| `FAIL` | 1.0 s or more | 125 us or more | At or beyond the host that timed out on real claims (1.0 to 2.3 s, 125 to 450 us; 187 to 220 s a run), or a requirement above is not met |
+
+The conformance self-test that `enable` runs is the gate for the runner: a host that fails it cannot judge
+claims, whatever its figures. **A host that passes it can still be too slow.** The self-test measures against
+the class's 360 s cap, and a listing may ask for the 180 s floor (`CLASS_TIME_FLOORS.runSeconds`): the host
+in the table's last row passed `enable` and then timed out on every claim of a floor listing (2026-12-22).
+So the self-test also says how long the canary's claim run took, and calls it `SLOW` above half the floor
+(90 s): a real repository's run takes longer than the canary's. `node <install>/code-review-check.js timings
+--install-dir <install>` reads the last one again. `SLOW` fails nothing; it is the figure to look at before
+the node registers on a code class.
 
 **Why a host fails.** Before any claim, the runner prepares the sandbox inside gVisor. Part of that is
 two walks over many small files: the runner's own tool directories (`integrity.requireImmutableTools`,
@@ -68,6 +108,7 @@ Several seconds, or repeats that swing widely, point to a slow or shared CPU. Th
 | A dedicated 4-vCPU CI VM | not recorded | about 0.2 s (CI logs it each run) | passes |
 | A shared-CPU 4-vCPU VPS | 186 s | 1.9 to 11 s | fails |
 | An 8-vCPU VPS, on the same kernel (5.4) as the one that failed | not recorded | about 0.5 s | passes |
+| A 6-vCPU, 12 GB VPS (the host that timed out on claims) | not recorded (a claim's whole run: 187 to 220 s) | 0.6 to 2.3 s, median 1.2 to 1.5 s | passes, and its claims on a 180 s listing time out |
 
 ## Provider keys
 

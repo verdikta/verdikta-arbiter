@@ -564,6 +564,39 @@ on, without a pass, and one job on both code classes. `code-runner/start.sh` ref
 endpoint but its own socket. The token, the pass and the lock are in `<install>/code-runner-state/`, outside
 what an upgrade replaces. Operator notes: `installer/docs/maintenance/code-review-sandbox.md`.
 
+**A host can pass `enable` and still be too slow for claims.** The self-test measures against the class's 360 s cap; a
+listing may ask for the 180 s floor. The first v2 canary host passed and then timed out on every claim of a floor
+listing (2026-12-22): cores and memory to spare, slow at waking a process on another vCPU.
+`installer/util/host-check.sh` (stand-alone, also `<install>/host-check.sh`; `--json`) is the check to run before an
+install: the host's facts, the guide's quick check and that hand-over, five times each, and one verdict, PASS /
+UNPROVEN / FAIL, whose two bars are the two hosts that were measured. Memory is 9,472 MiB available with the arbiter
+running (two 4,096 MiB sandboxes for a fix-patch claim and the runner's 1,280 MiB reserve): 16 GB, not the 8 GB the
+guide used to say. The self-test now says how long the canary's claim run took (`conformance/run.js` keeps it,
+`code-review-check.js timings` judges it against half the floor and says `SLOW`); it fails nothing.
+**Only Ubuntu is proven.** On Debian `install_docker` (`installer/bin/setup-environment.sh`) adds Docker's UBUNTU
+package repository with Debian's suite name and the index update fails (reproduced on Debian 13, 2026-12-28; not
+fixed, because nothing else of the install was ever run on Debian): the host check says FAIL for Debian without Docker
+and UNPROVEN with it. **A minimal server image has no `bzip2`**, which `code-review-sandbox.sh` needs and does not
+install (it installs no package: apt can restart Docker). `install_docker` adds it with Docker's prerequisites, the
+one place a fresh host gets packages; the host check names any tool of the sandbox's list that is missing
+(`SANDBOX_TOOLS`, held to the sandbox script's own list by the test) and unpacks gVisor with python3 where there is
+no `bzip2`, so it runs on such an image and installs nothing.
+
+**What a class is and needs is data: `installer/util/class-listing.json`.** A tool that installs and registers arbiters (a
+Verdikta agent is one) must know, before anything is installed, which provider keys a class needs, whether the node must
+have the sandbox, which classes may not share a job and which are reserved. A table of class numbers inside such a tool
+was already missing class 132. `installer/util/class-listing.js` builds the listing from the pinned `@verdikta/common`
+(the class map for text classes; `CODE_CLASSES` and every juror of the code panels for code classes) and from
+`installer/config/class-policy.json` for what common does not say (the canary class, the default class);
+`code-runner/test/unit/classListing.test.js` holds the shipped file to both, and `installer/tests/class-listing.test.sh`
+holds it to the pin with no dependency installed, so after a common bump run
+`node installer/util/class-listing.js write`. It decides nothing: `register-oracle.sh` and `code-review-check.js gate`
+still judge the sandbox. **Nothing in the installer checks the keys a class needs or that a class is reserved**: a tool
+that reads the listing is the only place those two are held, so a release line without the file leaves them unchecked
+(the agents then read another line's listing and say so). Every text field is one line of bounded length (`NAME_MAX`,
+`WORDS_MAX`), because a tool puts them into a plan an owner approves. When a class gets a new kind of need, add a field
+there, not a number in a tool.
+
 ### Runtime management (post-install, in the install dir)
 `start-arbiter.sh`, `stop-arbiter.sh`, `arbiter-status.sh`, `arbiter-doctor.sh`
 (health check + `--fix`; reports pending health calls), `register-oracle.sh` (v2 `registerArbiter`, with
