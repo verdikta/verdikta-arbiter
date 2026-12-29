@@ -19,7 +19,7 @@
 #
 # Usage:
 #   ./update-justifier-model.sh                          # interactive
-#   ./update-justifier-model.sh --model OpenAI:gpt-5-nano-2025-08-07
+#   ./update-justifier-model.sh --model OpenAI:gpt-6-luna
 #   ./update-justifier-model.sh --dry-run                # show changes, don't write
 #   ./update-justifier-model.sh --no-restart             # update .env.local but don't restart AI Node
 #   ./update-justifier-model.sh --install-dir DIR        # override install root
@@ -61,11 +61,12 @@ Accepted provider classes (case-insensitive):
   OpenAI, Anthropic, xAI (a.k.a. Grok), Hyperbolic, Open-source (a.k.a. Ollama)
 
 For an operator with only OPENROUTER_API_KEY, the gateway routes any non-Ollama
-class through OpenRouter automatically. Suggested lightweight justifier values:
-  OpenAI:gpt-5-nano-2025-08-07           → openai/gpt-5-nano
-  OpenAI:gpt-5-mini-2025-08-07           → openai/gpt-5-mini
-  Anthropic:claude-3-5-haiku-20241022    → anthropic/claude-3.5-haiku
-  xAI:grok-code-fast-1                   → x-ai/grok-code-fast-1
+class through OpenRouter automatically.
+
+The models this release offers, and the ones known to be retired by their provider, are in
+justifier-models.json beside this script (list them: python3 justifier-models.py menu). A
+retired model is refused here. Whether the provider answers for the model you set is what
+justifier-check.sh asks, with one short question to the running AI Node.
 EOF
 }
 
@@ -100,6 +101,13 @@ fi
 AI_NODE_DIR="$INSTALL_DIR/ai-node"
 AI_NODE_ENV="$AI_NODE_DIR/.env.local"
 
+# This release's list of justifier models (installer/util/justifier-models.json), where it is.
+JUSTIFIER_TOOL=""
+for _cand in "$INSTALL_DIR/justifier-models.py" "$INSTALL_DIR/installer/util/justifier-models.py" \
+             "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/justifier-models.py"; do
+    if [ -f "$_cand" ] && [ -f "${_cand%.py}.json" ]; then JUSTIFIER_TOOL="$_cand"; break; fi
+done
+
 if [ ! -d "$AI_NODE_DIR" ]; then
     echo -e "${C_RED}ERROR: ai-node directory not found at $AI_NODE_DIR.${C_NC}" >&2
     exit 1
@@ -122,11 +130,12 @@ fi
 if [ -z "$MODEL" ]; then
     echo
     echo "Enter the new value in the form ${C_BOLD}Provider:model-name${C_NC}."
-    echo "Suggested lightweight options for OpenRouter-routed setups:"
-    echo "  ${C_BOLD}OpenAI:gpt-5-nano-2025-08-07${C_NC}        (→ openai/gpt-5-nano via OpenRouter)"
-    echo "  ${C_BOLD}OpenAI:gpt-5-mini-2025-08-07${C_NC}        (→ openai/gpt-5-mini via OpenRouter)"
-    echo "  ${C_BOLD}Anthropic:claude-3-5-haiku-20241022${C_NC} (→ anthropic/claude-3.5-haiku via OpenRouter)"
-    echo "  ${C_BOLD}xAI:grok-code-fast-1${C_NC}                (→ x-ai/grok-code-fast-1 via OpenRouter)"
+    if [ -n "$JUSTIFIER_TOOL" ] && _menu="$(python3 "$JUSTIFIER_TOOL" menu 2>/dev/null)"; then
+        echo "This release offers:"
+        while IFS=$'\t' read -r _n _provider _model _label; do
+            echo "  ${C_BOLD}${_provider}:${_model}${C_NC}  (${_label})"
+        done <<< "$_menu"
+    fi
     echo
     read -r -p "JUSTIFIER_MODEL=" MODEL
 fi
@@ -143,7 +152,7 @@ echo
 echo -e "${C_BLUE}Validating value…${C_NC}"
 if [[ "$MODEL" != *:* ]]; then
     echo -e "${C_RED}ERROR: missing ':' separator.${C_NC}"
-    echo -e "${C_YELLOW}Format must be Provider:model-name (e.g. OpenAI:gpt-5-nano-2025-08-07)${C_NC}"
+    echo -e "${C_YELLOW}Format must be Provider:model-name (e.g. OpenAI:gpt-6-luna)${C_NC}"
     exit 1
 fi
 PROVIDER_RAW="${MODEL%%:*}"
@@ -172,6 +181,15 @@ case "$PROVIDER_LC" in
 esac
 echo -e "  provider:  ${C_BOLD}$PROVIDER_RAW${C_NC}  (normalized class: $PROVIDER_CLASS)"
 echo -e "  model:     ${C_BOLD}$MODEL_NAME${C_NC}"
+
+# A model its provider retired is refused: the justifier would answer nothing, on every request
+# (2026-12: the installer's default was such a model, and nodes ran on it for days).
+if [ -n "$JUSTIFIER_TOOL" ] && _retired="$(python3 "$JUSTIFIER_TOOL" retired "$MODEL" 2>/dev/null)"; then
+    echo -e "${C_RED}ERROR: $MODEL was retired by its provider (since $(printf '%s' "$_retired" | cut -f1)).${C_NC}"
+    _use="$(printf '%s' "$_retired" | cut -f2)"
+    [ -n "$_use" ] && echo -e "${C_YELLOW}This release offers $_use in its place.${C_NC}"
+    exit 1
+fi
 
 ############################################
 # 2. Footgun warnings
@@ -209,7 +227,7 @@ if [ "$PROVIDER_CLASS" = "ollama" ]; then
         echo -e "${C_RED}    Without a running Ollama daemon, every justification will fail.${C_NC}"
         if [ "$HAVE_OPENROUTER" = "1" ]; then
             echo -e "${C_YELLOW}    Tip: you have OPENROUTER_API_KEY set — pick a non-Ollama class (e.g.,${C_NC}"
-            echo -e "${C_YELLOW}    OpenAI:gpt-5-nano-2025-08-07) and it will route through OpenRouter.${C_NC}"
+            echo -e "${C_YELLOW}    OpenAI:gpt-6-luna) and it will route through OpenRouter.${C_NC}"
         fi
         exit 1
     fi

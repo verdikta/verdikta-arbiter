@@ -20,6 +20,26 @@ problem() {
     PROBLEMS=$((PROBLEMS + 1))
 }
 
+# justifier_answer KEY VALUE: a choice of this release's menu or Provider:model, and not a model
+# its provider retired (installer/util/justifier-models.json, beside this script's directory in
+# a checkout and in an install). Until 2026-12-29 the install took the numbers 1 to 10 and
+# nothing else, and 1 was a retired model. Without the list or python3 only the shape is checked.
+justifier_answer() {
+    local key="$1" value="$2" tool picked
+    tool="$(cd "$(dirname "${BASH_SOURCE[0]}")/../util" 2>/dev/null && pwd)/justifier-models.py"
+    if [ -f "$tool" ] && command -v python3 >/dev/null 2>&1; then
+        if picked="$(python3 "$tool" resolve "$value" 2>&1)"; then
+            case "$picked" in
+                *$'\t'retired) problem "$key names a model its provider has retired ($(printf '%s' "$picked" | cut -f1,2 | tr '\t' ':')): the justifier would be refused on every request" ;;
+            esac
+        else
+            problem "$key: $picked"
+        fi
+    elif ! [[ "$value" =~ ^[0-9]+$ ]] && ! [[ "$value" =~ ^[A-Za-z][A-Za-z\ -]*:[A-Za-z0-9][A-Za-z0-9._:/-]*$ ]]; then
+        problem "$key must be a menu number or Provider:model"
+    fi
+}
+
 is_yes_no() {
     case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
         y|yes|true|1|n|no|false|0|"") return 0 ;;
@@ -114,8 +134,8 @@ if [ "$MODE" = "install" ]; then
         problem "VA_ARBITER_COUNT='$VA_ARBITER_COUNT' must be 1-10"
     fi
 
-    if [ -n "${VA_JUSTIFICATION_MODEL:-}" ] && ! [[ "$VA_JUSTIFICATION_MODEL" =~ ^([1-9]|10)$ ]]; then
-        problem "VA_JUSTIFICATION_MODEL='$VA_JUSTIFICATION_MODEL' must be a menu number 1-10"
+    if [ -n "${VA_JUSTIFICATION_MODEL:-}" ]; then
+        justifier_answer VA_JUSTIFICATION_MODEL "$VA_JUSTIFICATION_MODEL"
     fi
 
     case "${VA_LOG_LEVEL:-}" in
@@ -155,6 +175,12 @@ else
     fi
     if is_yes "${VA_UPGRADE_UPDATE_JUSTIFIER:-}" && [ -z "${VA_JUSTIFIER_MODEL:-}" ]; then
         problem "VA_UPGRADE_UPDATE_JUSTIFIER=y needs VA_JUSTIFIER_MODEL (Provider:model)"
+    fi
+    if is_yes "${VA_UPGRADE_UPDATE_JUSTIFIER:-}" && [ -n "${VA_JUSTIFIER_MODEL:-}" ]; then
+        case "$VA_JUSTIFIER_MODEL" in
+            *:*) justifier_answer VA_JUSTIFIER_MODEL "$VA_JUSTIFIER_MODEL" ;;
+            *)   problem "VA_JUSTIFIER_MODEL must be Provider:model" ;;
+        esac
     fi
     if is_yes "${VA_UPGRADE_UPDATE_RPC:-}" && [ -z "${VA_RPC_HTTP_URLS:-}" ] && [ -z "${VA_INFURA_API_KEY:-}" ]; then
         problem "VA_UPGRADE_UPDATE_RPC=y needs VA_RPC_HTTP_URLS + VA_RPC_WS_URLS, or VA_INFURA_API_KEY"

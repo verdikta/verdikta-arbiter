@@ -793,12 +793,21 @@ EOL
     echo -e "${YELLOW}arbitration. Format: Provider:model-name (case-insensitive provider).${NC}"
     echo -e "${YELLOW}Accepted providers: OpenAI, Anthropic, xAI, Hyperbolic, Open-source (Ollama).${NC}"
     echo -e "${YELLOW}Ollama is local-only — picking it without a running Ollama daemon breaks${NC}"
-    echo -e "${YELLOW}every reveal. For OpenRouter-only operators, OpenAI:gpt-5-nano-2025-08-07${NC}"
-    echo -e "${YELLOW}is a sensible lightweight default.${NC}"
+    echo -e "${YELLOW}every reveal. The models this release offers: python3 $UTIL_DIR/justifier-models.py menu${NC}"
     if [ -n "$CURRENT_JUSTIFIER" ]; then
         echo -e "${BLUE}Current JUSTIFIER_MODEL: $CURRENT_JUSTIFIER${NC}"
     else
         echo -e "${BLUE}Current JUSTIFIER_MODEL: (not set)${NC}"
+    fi
+    # A model its provider retired answers nothing: no justification is written and every
+    # code-review claim fails at the justifier. Said here whatever the answer below is; the
+    # node's setting is the operator's, so it is not changed without one (the doctor's
+    # ai.justifier_model fails on it after the upgrade, and its hint is the command).
+    if [ -n "$CURRENT_JUSTIFIER" ] && JUSTIFIER_RETIRED="$(python3 "$UTIL_DIR/justifier-models.py" retired "$CURRENT_JUSTIFIER" 2>/dev/null)"; then
+        JUSTIFIER_RETIRED_USE="$(printf '%s' "$JUSTIFIER_RETIRED" | cut -f2)"
+        echo -e "${RED}JUSTIFIER MODEL RETIRED: $CURRENT_JUSTIFIER was retired by its provider (since $(printf '%s' "$JUSTIFIER_RETIRED" | cut -f1)).${NC}"
+        echo -e "${RED}This node writes no justification and fails every code-review claim until it is changed${JUSTIFIER_RETIRED_USE:+ (this release offers $JUSTIFIER_RETIRED_USE)}.${NC}"
+        echo -e "${RED}Answer yes below, or run afterwards: $TARGET_DIR/update-justifier-model.sh --model \"${JUSTIFIER_RETIRED_USE:-Provider:model}\"${NC}"
     fi
 
     NEW_JUSTIFIER=""
@@ -808,6 +817,8 @@ EOL
             # Validate basic shape
             if [[ "$NEW_JUSTIFIER" != *:* ]]; then
                 echo -e "${RED}Invalid value: missing ':' separator. Skipping JUSTIFIER_MODEL update.${NC}"
+            elif python3 "$UTIL_DIR/justifier-models.py" retired "$NEW_JUSTIFIER" >/dev/null 2>&1; then
+                echo -e "${RED}$NEW_JUSTIFIER was retired by its provider. Skipping JUSTIFIER_MODEL update.${NC}"
             else
                 _prov=$(echo "${NEW_JUSTIFIER%%:*}" | tr '[:upper:]' '[:lower:]')
                 case "$_prov" in
@@ -828,7 +839,7 @@ EOL
                                     echo -e "${YELLOW}  Ollama is LOCAL-ONLY — never routed via OpenRouter. Without Ollama${NC}"
                                     echo -e "${YELLOW}  running + the model pulled, every reveal will fail. Either start${NC}"
                                     echo -e "${YELLOW}  Ollama and 'ollama pull ${NEW_JUSTIFIER#*:}', or pick a non-Ollama${NC}"
-                                    echo -e "${YELLOW}  class (e.g. OpenAI:gpt-5-nano-2025-08-07).${NC}"
+                                    echo -e "${YELLOW}  class (python3 $UTIL_DIR/justifier-models.py menu lists them).${NC}"
                                 fi
                             fi
                         else
@@ -1995,6 +2006,9 @@ for _util in \
     code-review-check.js \
     class-listing.js \
     class-listing.json \
+    justifier-models.py \
+    justifier-models.json \
+    justifier-check.sh \
     apply-chainlink-loopback.sh; do
     if [ -f "$UTIL_DIR/$_util" ]; then
         cp "$UTIL_DIR/$_util" "$TARGET_DIR/$_util"
