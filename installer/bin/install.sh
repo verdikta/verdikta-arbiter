@@ -32,6 +32,13 @@ if [ ! -f "$INSTALLER_DIR/lib/prompts.sh" ]; then
 fi
 source "$INSTALLER_DIR/lib/prompts.sh"
 
+# Node.js on PATH for this shell and every step it starts (installer/lib/node-env.sh).
+if [ ! -f "$INSTALLER_DIR/lib/node-env.sh" ]; then
+    echo "Error: Node.js loader not found at $INSTALLER_DIR/lib/node-env.sh"
+    exit 1
+fi
+source "$INSTALLER_DIR/lib/node-env.sh"
+
 # Parse command line arguments
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -213,6 +220,15 @@ if [ $? -ne 0 ]; then
     exit 1
 fi
 echo -e "${GREEN}Environment setup completed.${NC}"
+
+# Step 2 installed Node.js (through nvm on a fresh server) into its own shell, which has ended.
+# Load it here, once, so this script's own node calls and every later step find it: a step is a
+# child `bash`, and it inherits this PATH. Until 2026-12-29 nothing did this, and an install of a
+# server that had never had nvm ended at step 8 with "node: command not found" (exit 127).
+if ! require_node_env "the rest of the installation"; then
+    exit 1
+fi
+echo -e "${GREEN}Node.js $(node --version) is on PATH for the remaining steps.${NC}"
 
 # Preflight RPC connectivity check
 echo -e "${YELLOW}Preflight: Checking RPC endpoint connectivity...${NC}"
@@ -485,6 +501,12 @@ fi
 echo -e "${GREEN}Node Jobs and Bridges configuration completed.${NC}"
 
 fi  # End of SKIP_TO_REGISTRATION conditional block
+
+# --resume-registration skipped step 2 and the load after it: the registration script loads
+# Node.js itself, the post-installation steps below call it from this shell.
+if ! require_node_env "oracle registration and the post-installation steps"; then
+    exit 1
+fi
 
 # Register Oracle with Dispatcher (Optional)
 echo -e "${YELLOW}[9/9]${NC} Registering Oracle with Dispatcher (Optional)..."

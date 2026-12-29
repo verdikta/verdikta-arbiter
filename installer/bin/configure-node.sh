@@ -20,6 +20,19 @@ NC='\033[0m' # No Color
 
 echo -e "${BLUE}Configuring Multi-Arbiter Node Jobs and Bridges for Verdikta Validator Node...${NC}"
 
+# Node.js: this script calls it (which operator contract the jobs are for, the adapter's
+# credential in each job). install.sh loads it for its steps; run by hand or by another script,
+# this one loads it itself. It loaded nothing until 2026-12-29, and step 8 of a fresh server's
+# install ended with "node: command not found" (installer/lib/node-env.sh has the whole story).
+if [ ! -f "$INSTALLER_DIR/lib/node-env.sh" ]; then
+    echo -e "${RED}Error: Node.js loader not found at $INSTALLER_DIR/lib/node-env.sh${NC}"
+    exit 1
+fi
+source "$INSTALLER_DIR/lib/node-env.sh"
+if ! require_node_env "configuring the node's jobs and bridges"; then
+    exit 1
+fi
+
 # Load environment variables
 if [ -f "$INSTALLER_DIR/.env" ]; then
     source "$INSTALLER_DIR/.env"
