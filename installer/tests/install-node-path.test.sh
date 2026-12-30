@@ -155,6 +155,9 @@ echo "build-call $* node=$(node --version 2>&1)" >> "$TRACE"
 exit "${BUILD_RC:-0}"
 E
     chmod +x "$r/ai-node/build.sh"
+    # The two service env files as the install's steps 3 and 4 leave them in the checkout.
+    echo 'JUSTIFIER_MODEL=as-installed' > "$r/ai-node/.env.local"
+    echo 'IPFS_PINNING_KEY=as-installed' > "$r/external-adapter/.env"
 }
 # step2 NAME HOW: setup-environment.sh as a fresh server's ("nvm"), or one that installs nothing ("none").
 step2() {
@@ -247,9 +250,28 @@ hasnt "no Node.js after step 2: no 127" "$out" "command not found"
 # 4. --resume-registration skips step 2: Node.js comes from the nvm an earlier run left.
 tree resume; step2 resume nvm
 run resume >/dev/null 2>&1                       # the earlier run: .env, .contracts, nvm in HOME
+is "a full install copies the checkout's env files into the install" "$(grep -h '^JUSTIFIER_MODEL=\|^IPFS_PINNING_KEY=' "$T/resume/install/ai-node/.env.local" "$T/resume/install/external-adapter/.env" | tr '\n' ' ')" "JUSTIFIER_MODEL=as-installed IPFS_PINNING_KEY=as-installed "
 rm -f "$T/resume/install/start-arbiter.sh"       # its post-installation steps are to be done again
+# Since the install, the node's own settings were changed where the services read them
+# (update-justifier-model.sh, a key rotation): the checkout's copies are the old ones.
+echo 'JUSTIFIER_MODEL=changed-on-the-node' > "$T/resume/install/ai-node/.env.local"
+echo 'IPFS_PINNING_KEY=changed-on-the-node' > "$T/resume/install/external-adapter/.env"
+chmod 600 "$T/resume/install/ai-node/.env.local"
 out=$(run resume --resume-registration); rc=$?
 trace=$(cat "$T/resume/trace")
+# 2026-12-30: a resume copied the checkout's files over them, and a retired justifier came back.
+# (The log level is asked again by a resume and written into both files: that line is the answer's.)
+is "resume: the node's own AI Node settings stay" "$(grep '^JUSTIFIER_MODEL=' "$T/resume/install/ai-node/.env.local")" "JUSTIFIER_MODEL=changed-on-the-node"
+is "resume: the node's own adapter settings stay" "$(grep '^IPFS_PINNING_KEY=' "$T/resume/install/external-adapter/.env")" "IPFS_PINNING_KEY=changed-on-the-node"
+is "resume: the kept file keeps its mode" "$(stat -c '%a' "$T/resume/install/ai-node/.env.local" 2>/dev/null || stat -f '%Lp' "$T/resume/install/ai-node/.env.local")" "600"
+has "resume: it says what it kept" "$out" "Kept this node's own ai-node/.env.local"
+[ -z "$(find "$T/resume/install" -name '*.live')" ] && ok || bad "a .live copy was left in the install"
+[ -x "$T/resume/install/ai-node/build.sh" ] && ok || bad "resume: the rest of the component was not copied"
+# A resume that stopped half way left the live file under its other name: the next one puts it back.
+mv "$T/resume/install/ai-node/.env.local" "$T/resume/install/ai-node/.env.local.live"
+echo 'JUSTIFIER_MODEL=as-installed' > "$T/resume/install/ai-node/.env.local"
+run resume --resume-registration >/dev/null 2>&1
+is "resume after a stopped resume: the live file is back" "$(grep '^JUSTIFIER_MODEL=' "$T/resume/install/ai-node/.env.local")" "JUSTIFIER_MODEL=changed-on-the-node"
 is "resume: ends well" "$rc" "0"
 hasnt "resume: step 2 did not run" "$trace" "step setup-environment.sh"
 has "resume: registration has node" "$trace" "step register-oracle-dispatcher.sh node=v20.18.1"

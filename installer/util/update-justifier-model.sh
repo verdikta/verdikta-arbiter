@@ -298,13 +298,66 @@ fi
 echo
 echo -e "${C_BLUE}Updating $AI_NODE_ENV…${C_NC}"
 
+# The AI Node reads JUSTIFIER_MODEL from its own .env.local, and that is the value that counts.
+# The installer keeps the choice in two more places, and reads it back from them: installer/.env
+# (JUSTIFICATION_MODEL_PROVIDER and _NAME: what install-ai-node.sh applies, and what a re-install
+# shows as the current selection), in the install and in the checkout it was installed from, and
+# the checkout's own ai-node/.env.local, which install.sh copies over the install's. Until
+# 2026-12-30 this tool changed the first file only, so the old model stayed in the other three
+# and `install.sh --resume-registration` put it back. All of them are written now.
+case "$PROVIDER_CLASS" in
+    openai) PROVIDER_NAME="OpenAI" ;; anthropic) PROVIDER_NAME="Anthropic" ;; xai) PROVIDER_NAME="xAI" ;;
+    hyperbolic) PROVIDER_NAME="Hyperbolic" ;; *) PROVIDER_NAME="Ollama" ;;
+esac
+# The checkout: beside the install root, or the conventional one in HOME. It must hold an
+# installer env of its own and lie under HOME (update-rpc-endpoints.sh has the same rule and why).
+CHECKOUT_DIR=""
+for _cand in "$INSTALL_DIR/../verdikta-arbiter" "$HOME/verdikta-arbiter"; do
+    [ -f "$_cand/installer/.env" ] || continue
+    _abs="$(cd "$_cand" && pwd)"
+    case "$_abs" in "$HOME"/*) ;; *) continue ;; esac
+    [ "$_abs" != "$(cd "$INSTALL_DIR" && pwd)" ] || continue
+    grep -q '^DEPLOYMENT_NETWORK=' "$_abs/installer/.env" || continue
+    CHECKOUT_DIR="$_abs"; break
+done
+ALSO_ENV_FILES=()
+[ -f "$INSTALL_DIR/installer/.env" ] && ALSO_ENV_FILES+=("$INSTALL_DIR/installer/.env")
+[ -n "$CHECKOUT_DIR" ] && ALSO_ENV_FILES+=("$CHECKOUT_DIR/installer/.env")
+ALSO_AI_ENV=""
+if [ -n "$CHECKOUT_DIR" ] && [ -f "$CHECKOUT_DIR/ai-node/.env.local" ] && [ ! "$CHECKOUT_DIR/ai-node/.env.local" -ef "$AI_NODE_ENV" ]; then
+    ALSO_AI_ENV="$CHECKOUT_DIR/ai-node/.env.local"
+fi
+
+# set_env_line FILE KEY VALUE: every KEY= line of FILE becomes KEY=VALUE, or one is appended.
+# The value is written as given; the file keeps its mode.
+set_env_line() {
+    python3 - "$1" "$2" "$3" <<'PY'
+import re, sys
+path, key, value = sys.argv[1:4]
+with open(path) as f:
+    text = f.read()
+line = key + "=" + value
+pattern = re.compile(r"^" + re.escape(key) + r"=.*$", re.MULTILINE)
+if pattern.search(text):
+    text = pattern.sub(lambda _m: line, text)
+else:
+    text = text + ("" if text.endswith("\n") or not text else "\n") + line + "\n"
+with open(path, "w") as f:
+    f.write(text)
+PY
+}
+
 if [ "$DRY_RUN" = "1" ]; then
-    echo -e "${C_DIM}  (--dry-run; .env.local would be modified as follows:)${C_NC}"
+    echo -e "${C_DIM}  (--dry-run; these would be modified:)${C_NC}"
     if [ -n "$CURRENT" ]; then
-        echo "  - JUSTIFIER_MODEL: replace '$CURRENT' → '$MODEL'"
+        echo "  - $AI_NODE_ENV: JUSTIFIER_MODEL: replace '$CURRENT' → '$MODEL'"
     else
-        echo "  - JUSTIFIER_MODEL: append '$MODEL'"
+        echo "  - $AI_NODE_ENV: JUSTIFIER_MODEL: append '$MODEL'"
     fi
+    for _f in ${ALSO_ENV_FILES[@]+"${ALSO_ENV_FILES[@]}"}; do
+        echo "  - $_f: JUSTIFICATION_MODEL_PROVIDER=\"$PROVIDER_NAME\", JUSTIFICATION_MODEL_NAME=\"$MODEL_NAME\""
+    done
+    [ -n "$ALSO_AI_ENV" ] && echo "  - $ALSO_AI_ENV: JUSTIFIER_MODEL=$PROVIDER_NAME:$MODEL_NAME"
     echo -e "${C_GREEN}Dry run complete.${C_NC}"
     exit 0
 fi
@@ -327,6 +380,30 @@ with open(path, "w") as f: f.write(s)
 else
     printf '\nJUSTIFIER_MODEL=%s\n' "$MODEL" >> "$AI_NODE_ENV"
     echo -e "${C_GREEN}  ✓ JUSTIFIER_MODEL appended to $AI_NODE_ENV${C_NC}"
+fi
+
+# ...and the installer's own copies of the choice, so that nothing it runs later brings the old
+# model back. A copy that cannot be written is said: the AI Node has the new value all the same.
+OTHER_FAILED=0
+for _f in ${ALSO_ENV_FILES[@]+"${ALSO_ENV_FILES[@]}"}; do
+    if set_env_line "$_f" JUSTIFICATION_MODEL_PROVIDER "\"$PROVIDER_NAME\"" \
+        && set_env_line "$_f" JUSTIFICATION_MODEL_NAME "\"$MODEL_NAME\""; then
+        echo -e "${C_GREEN}  ✓ the installer's record updated: $_f${C_NC}"
+    else
+        OTHER_FAILED=1
+        echo -e "${C_YELLOW}  ⚠ could not update $_f: it still names the old model, and a re-install would show it as the current selection.${C_NC}"
+    fi
+done
+if [ -n "$ALSO_AI_ENV" ]; then
+    if set_env_line "$ALSO_AI_ENV" JUSTIFIER_MODEL "$PROVIDER_NAME:$MODEL_NAME"; then
+        echo -e "${C_GREEN}  ✓ the checkout's copy updated: $ALSO_AI_ENV${C_NC}"
+    else
+        OTHER_FAILED=1
+        echo -e "${C_YELLOW}  ⚠ could not update $ALSO_AI_ENV: install.sh --resume-registration would copy the old model over the install's.${C_NC}"
+    fi
+fi
+if [ -z "$CHECKOUT_DIR" ]; then
+    echo -e "${C_DIM}  (no checkout found beside the install or at $HOME/verdikta-arbiter: nothing else to update)${C_NC}"
 fi
 
 ############################################
