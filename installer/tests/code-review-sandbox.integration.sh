@@ -253,10 +253,22 @@ for id in svc.code_runner sandbox.runsc sandbox.disk sandbox.conformance sandbox
     check "doctor: $id" "$(echo "$findings" | awk -F'\t' -v id="$id" '$2==id{print $1}')" PASS
 done
 
-step "A weekly fstrim does not make the image sparse"
+step "The image is still allocated in full, and a trim of the mount does not make it sparse"
+# Minutes after the first mount, with the daemons and a self-test behind it: mkfs wrote the inode
+# tables and the journal itself, so ext4 had nothing left to zero through the loop device (on a
+# kernel before 5.19 that zeroing punched 1.3 GB out of a 40 GB image; 2026-12-29).
 blocks_before=$(sudo stat -c '%b' "$IMAGE")
+[ "$(( blocks_before * 512 ))" -ge "$(sudo stat -c '%s' "$IMAGE")" ] && ok "allocated in full after the node has run" || bad "the image lost blocks since it was made: $(sudo stat -c '%b blocks of %s bytes' "$IMAGE")"
 sudo fstrim -v "$MOUNT" 2>&1 | cut -c1-160
-check "fstrim freed nothing in the image" "$(sudo stat -c '%b' "$IMAGE")" "$blocks_before"
+# From kernel 5.19 on a discard limit of 0 is what the block layer asks, and the trim is refused.
+# Before that the setting reads 0 and a trim still punches holes: there the doctor's sandbox.disk
+# judges by the room beside the image, which is the next best thing and all a unit can do.
+if python3 -c 'import platform,re,sys; m=re.match(r"(\d+)\.(\d+)", platform.release()); sys.exit(0 if (int(m.group(1)), int(m.group(2))) >= (5, 19) else 1)'; then
+    check "fstrim freed nothing in the image (kernel $(uname -r))" "$(sudo stat -c '%b' "$IMAGE")" "$blocks_before"
+else
+    echo "kernel $(uname -r) is before 5.19: a trim can punch holes whatever the unit sets; blocks $blocks_before -> $(sudo stat -c '%b' "$IMAGE")"
+    check "doctor: sandbox.disk still passes, by the room beside the image" "$(node "$CHECK" doctor --install-dir "$I" | awk -F'\t' '$2=="sandbox.disk"{print $1}')" PASS
+fi
 
 step "A full disk fills only that disk"
 root_before=$(df -B1 --output=avail /var/lib | tail -1 | tr -d ' ')

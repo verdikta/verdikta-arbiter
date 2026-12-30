@@ -427,19 +427,25 @@ if [ -n "$JUSTIFICATION_MODEL_PROVIDER" ] && [ -n "$JUSTIFICATION_MODEL_NAME" ];
     JUSTIFIER_MODEL="$JUSTIFICATION_MODEL_PROVIDER:$JUSTIFICATION_MODEL_NAME"
     echo -e "${BLUE}Using configured justification model: $JUSTIFIER_MODEL${NC}"
 else
-    # Fallback to new default if not configured
-    JUSTIFIER_MODEL="OpenAI:gpt-5-nano-2025-08-07"
-    echo -e "${YELLOW}No justification model configured, using default: $JUSTIFIER_MODEL${NC}"
+    # Not configured (this script run by itself): this release's default for the keys that are
+    # set, from installer/util/justifier-models.json. Until 2026-12-29 a model name was written
+    # here, and it was one its provider had retired.
+    source "$INSTALLER_DIR/lib/justifier.sh"
+    if ! JUSTIFIER_DEFAULT="$(justifier_default "$INSTALLER_DIR/util/justifier-models.py")"; then
+        echo -e "${RED}Error: no justification model is configured and this release's list could not be read ($INSTALLER_DIR/util/justifier-models.json).${NC}"
+        exit 1
+    fi
+    JUSTIFIER_MODEL="$(printf '%s' "$JUSTIFIER_DEFAULT" | cut -f1):$(printf '%s' "$JUSTIFIER_DEFAULT" | cut -f2)"
+    echo -e "${YELLOW}No justification model configured, using this release's default: $JUSTIFIER_MODEL${NC}"
 fi
 
-# Update or add justifier model to AI Node configuration
-if grep -q "^JUSTIFIER_MODEL=" "$AI_NODE_DIR/.env.local"; then
-    sed -i.bak "s/^JUSTIFIER_MODEL=.*/JUSTIFIER_MODEL=$JUSTIFIER_MODEL/" "$AI_NODE_DIR/.env.local"
-    echo -e "${GREEN}Justifier model updated to: $JUSTIFIER_MODEL${NC}"
-else
-    echo "JUSTIFIER_MODEL=$JUSTIFIER_MODEL" >> "$AI_NODE_DIR/.env.local"
-    echo -e "${GREEN}Justifier model set to: $JUSTIFIER_MODEL${NC}"
-fi
+# Update or add justifier model to AI Node configuration. env_file_set writes the value
+# literally: a model name can hold a "/".
+env_file_set JUSTIFIER_MODEL "$JUSTIFIER_MODEL" "$AI_NODE_DIR/.env.local" || {
+    echo -e "${RED}Error: could not write JUSTIFIER_MODEL to $AI_NODE_DIR/.env.local${NC}"
+    exit 1
+}
+echo -e "${GREEN}Justifier model set to: $JUSTIFIER_MODEL${NC}"
 
 # Set default log level
 if ! grep -q "^LOG_LEVEL=" "$AI_NODE_DIR/.env.local"; then

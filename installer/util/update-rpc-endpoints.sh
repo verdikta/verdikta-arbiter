@@ -56,6 +56,12 @@ if ! _load_prompts_lib "$SCRIPT_DIR"; then
     prompt_value() { local v; read -p "$1" v || exit 1; eval "$2=\"\$v\""; }
     prompt_secret() { local v; read -sp "$1" v || exit 1; echo; eval "$2=\"\$v\""; }
 fi
+# An address is written whole at a terminal and by its host in an unattended run, whose output
+# is a log (log_url, installer/lib/prompts.sh). A prompt library older than that has no
+# unattended mode worth the name: there the addresses stay as they are.
+if ! declare -F log_url >/dev/null 2>&1; then
+    log_url() { printf '%s' "$1"; }
+fi
 if [ -n "$ANSWERS_FILE" ]; then
     load_answers_file "$ANSWERS_FILE"
 elif [ "$UNATTENDED_REQUESTED" = "true" ]; then
@@ -277,7 +283,7 @@ echo -e "${BLUE}Current RPC Endpoints:${NC}"
 if [ -n "$CURRENT_HTTP_URLS" ]; then
     IFS=';' read -r -a _display_http <<< "$CURRENT_HTTP_URLS"
     for i in "${!_display_http[@]}"; do
-        echo -e "  HTTP $((i+1)): ${_display_http[$i]}"
+        echo -e "  HTTP $((i+1)): $(log_url "${_display_http[$i]}")"
     done
 else
     echo -e "  HTTP: ${YELLOW}(none configured)${NC}"
@@ -285,7 +291,7 @@ fi
 if [ -n "$CURRENT_WS_URLS" ]; then
     IFS=';' read -r -a _display_ws <<< "$CURRENT_WS_URLS"
     for i in "${!_display_ws[@]}"; do
-        echo -e "  WS   $((i+1)): ${_display_ws[$i]}"
+        echo -e "  WS   $((i+1)): $(log_url "${_display_ws[$i]}")"
     done
 else
     echo -e "  WS:   ${YELLOW}(none configured)${NC}"
@@ -417,18 +423,18 @@ IFS=';' read -r -a WS_URL_ARRAY <<< "$NEW_WS_URLS"
 
 for url in "${HTTP_URL_ARRAY[@]}"; do
     if check_rpc_url "$url" "http"; then
-        echo -e "  ${GREEN}✓${NC} HTTP: $url"
+        echo -e "  ${GREEN}✓${NC} HTTP: $(log_url "$url")"
     else
-        echo -e "  ${RED}✗${NC} HTTP: $url"
-        FAILED_CHECKS="${FAILED_CHECKS}\n  HTTP: $url"
+        echo -e "  ${RED}✗${NC} HTTP: $(log_url "$url")"
+        FAILED_CHECKS="${FAILED_CHECKS}\n  HTTP: $(log_url "$url")"
     fi
 done
 for url in "${WS_URL_ARRAY[@]}"; do
     if check_rpc_url "$url" "ws"; then
-        echo -e "  ${GREEN}✓${NC} WS:   $url"
+        echo -e "  ${GREEN}✓${NC} WS:   $(log_url "$url")"
     else
-        echo -e "  ${RED}✗${NC} WS:   $url"
-        FAILED_CHECKS="${FAILED_CHECKS}\n  WS:   $url"
+        echo -e "  ${RED}✗${NC} WS:   $(log_url "$url")"
+        FAILED_CHECKS="${FAILED_CHECKS}\n  WS:   $(log_url "$url")"
     fi
 done
 
@@ -712,7 +718,7 @@ echo -e "  Config:      $CONFIG_FILE"
 echo ""
 echo -e "${BLUE}Active endpoints:${NC}"
 for i in "${!HTTP_URL_ARRAY[@]}"; do
-    echo -e "  Node $((i+1)): HTTP=${HTTP_URL_ARRAY[$i]}"
-    echo -e "          WS=${WS_URL_ARRAY[$i]}"
+    echo -e "  Node $((i+1)): HTTP=$(log_url "${HTTP_URL_ARRAY[$i]}")"
+    echo -e "          WS=$(log_url "${WS_URL_ARRAY[$i]}")"
 done
 echo ""

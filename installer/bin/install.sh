@@ -32,6 +32,13 @@ if [ ! -f "$INSTALLER_DIR/lib/prompts.sh" ]; then
 fi
 source "$INSTALLER_DIR/lib/prompts.sh"
 
+# Node.js on PATH for this shell and every step it starts (installer/lib/node-env.sh).
+if [ ! -f "$INSTALLER_DIR/lib/node-env.sh" ]; then
+    echo "Error: Node.js loader not found at $INSTALLER_DIR/lib/node-env.sh"
+    exit 1
+fi
+source "$INSTALLER_DIR/lib/node-env.sh"
+
 # Parse command line arguments
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -214,6 +221,15 @@ if [ $? -ne 0 ]; then
 fi
 echo -e "${GREEN}Environment setup completed.${NC}"
 
+# Step 2 installed Node.js (through nvm on a fresh server) into its own shell, which has ended.
+# Load it here, once, so this script's own node calls and every later step find it: a step is a
+# child `bash`, and it inherits this PATH. Until 2026-12-29 nothing did this, and an install of a
+# server that had never had nvm ended at step 8 with "node: command not found" (exit 127).
+if ! require_node_env "the rest of the installation"; then
+    exit 1
+fi
+echo -e "${GREEN}Node.js $(node --version) is on PATH for the remaining steps.${NC}"
+
 # Preflight RPC connectivity check
 echo -e "${YELLOW}Preflight: Checking RPC endpoint connectivity...${NC}"
 if [ -f "$INSTALLER_DIR/.env" ]; then
@@ -293,16 +309,18 @@ fi
 IFS=';' read -r -a HTTP_URL_ARRAY <<< "$RPC_HTTP_URLS"
 IFS=';' read -r -a WS_URL_ARRAY <<< "$RPC_WS_URLS"
 
+# An address that failed is named by its host in an unattended run: the whole of it, with the
+# provider's key, would be in the job log (log_url, installer/lib/prompts.sh).
 FAILED_RPC_CHECKS=""
 for url in "${HTTP_URL_ARRAY[@]}"; do
     if ! check_rpc_url "$url" "http"; then
-        FAILED_RPC_CHECKS="${FAILED_RPC_CHECKS}\n  HTTP: $url"
+        FAILED_RPC_CHECKS="${FAILED_RPC_CHECKS}\n  HTTP: $(log_url "$url")"
     fi
 done
 
 for url in "${WS_URL_ARRAY[@]}"; do
     if ! check_rpc_url "$url" "ws"; then
-        FAILED_RPC_CHECKS="${FAILED_RPC_CHECKS}\n  WS:   $url"
+        FAILED_RPC_CHECKS="${FAILED_RPC_CHECKS}\n  WS:   $(log_url "$url")"
     fi
 done
 
@@ -486,6 +504,12 @@ echo -e "${GREEN}Node Jobs and Bridges configuration completed.${NC}"
 
 fi  # End of SKIP_TO_REGISTRATION conditional block
 
+# --resume-registration skipped step 2 and the load after it: the registration script loads
+# Node.js itself, the post-installation steps below call it from this shell.
+if ! require_node_env "oracle registration and the post-installation steps"; then
+    exit 1
+fi
+
 # Register Oracle with Dispatcher (Optional)
 echo -e "${YELLOW}[9/9]${NC} Registering Oracle with Dispatcher (Optional)..."
 if [ ! -f "$SCRIPT_DIR/register-oracle-dispatcher.sh" ]; then
@@ -610,7 +634,7 @@ fi
 # Port hardening (2026-10-21 port audit): firewall rules for 5432/6688/3000/8080 on
 # the public interface, and the optional recreate that publishes 6688 on loopback.
 # And the tool that measures a live node's job limits (design §11).
-for _hardening in arbiter-firewall.sh apply-chainlink-loopback.sh apply-job-timeouts.sh job-template.cjs check-request-authorization.cjs common-pin.js code-review-sandbox.sh code-review-check.js class-listing.js class-listing.json; do
+for _hardening in arbiter-firewall.sh apply-chainlink-loopback.sh apply-job-timeouts.sh job-template.cjs check-request-authorization.cjs common-pin.js code-review-sandbox.sh code-review-check.js class-listing.js class-listing.json justifier-models.py justifier-models.json justifier-check.sh; do
     if [ -f "$UTIL_DIR/$_hardening" ]; then
         cp "$UTIL_DIR/$_hardening" "$INSTALL_DIR/$_hardening"
         chmod +x "$INSTALL_DIR/$_hardening"
@@ -635,6 +659,50 @@ EXTERNAL_ADAPTER_SRC_DIR="$(dirname "$INSTALLER_DIR")/external-adapter"
 CHAINLINK_NODE_SRC_DIR="$(dirname "$INSTALLER_DIR")/chainlink-node"
 CODE_RUNNER_SRC_DIR="$(dirname "$INSTALLER_DIR")/code-runner"
 
+# copy_component SRC DST LIVE_ENV: the checkout's configured component into the install.
+#
+# On a resume (--resume-registration) the install is already there, and its own env file is the
+# node's live one: its justifier model, keys and log level may have been changed there since the
+# install (update-justifier-model.sh, update-pinata-key.sh, by hand), and the checkout's copy is
+# what they were on the day of the install. Until 2026-12-30 a resume copied the checkout's over
+# it, which brought a retired justifier back on a node where it had been replaced. So on a resume
+# every entry of the component is copied but that one file, which is never touched: a copy that
+# fails or is interrupted leaves the node's settings where the node reads them. (A first version
+# renamed the file away for the length of the copy and back; a copy that stopped in between left
+# the node without its settings, under a name nothing else knew. Review, 2026-12-30.)
+# The caller has dotglob on, so "$src"/* holds the hidden entries too.
+copy_component() {
+    local src="$1" dst="$2" env_name="$3" entry
+    if [ "$SKIP_TO_REGISTRATION" != "true" ] || [ ! -f "$dst/$env_name" ]; then
+        cp -r "$src/." "$dst/"
+        return
+    fi
+    for entry in "$src"/*; do
+        [ -e "$entry" ] || [ -L "$entry" ] || continue
+        [ "$(basename "$entry")" = "$env_name" ] && continue
+        cp -r "$entry" "$dst/"
+    done
+    echo -e "${BLUE}Kept this node's own $(basename "$dst")/$env_name: a resume does not replace a live configuration with the checkout's.${NC}"
+}
+
+# service_token_note SRC_ENV DST_ENV: after a resume kept the install's adapter settings. The
+# adapter's token (EA_API_TOKEN) is what every Chainlink job must send. Jobs made from this
+# checkout by hand (configure-node.sh) carry the CHECKOUT's token; where that is another one than
+# the node's own (a node whose tokens an upgrade created has it in the install only), the adapter
+# refuses those jobs. Compared here without printing either, and said with the command that puts
+# the adapter's own token into the live jobs under their own ids.
+service_token_note() {
+    local src_env="$1" dst_env="$2" a b
+    [ "$SKIP_TO_REGISTRATION" = "true" ] && [ -f "$src_env" ] && [ -f "$dst_env" ] || return 0
+    a="$(grep -E '^EA_API_TOKEN=' "$src_env" | tail -n 1 | cut -d= -f2- | tr -d "\"'")"
+    b="$(grep -E '^EA_API_TOKEN=' "$dst_env" | tail -n 1 | cut -d= -f2- | tr -d "\"'")"
+    [ -n "$a" ] && [ -n "$b" ] && [ "$a" != "$b" ] || return 0
+    echo -e "${YELLOW}Note: this node's adapter token is not the one in the checkout ($src_env).${NC}"
+    echo -e "${YELLOW}Chainlink jobs made from this checkout by hand (configure-node.sh) send the checkout's token, and the adapter refuses them.${NC}"
+    echo -e "${YELLOW}If jobs were made that way, give the live jobs the adapter's own token, under their own ids:${NC}"
+    echo -e "${YELLOW}  node $INSTALL_DIR/job-template.cjs check --install-dir $INSTALL_DIR   (and 'apply' where it reports a stale job)${NC}"
+}
+
 # Copy AI Node (including .env.local and other configurations)
 if [ -d "$AI_NODE_SRC_DIR" ]; then
     echo -e "${BLUE}Copying configured AI Node...${NC}"
@@ -642,7 +710,7 @@ if [ -d "$AI_NODE_SRC_DIR" ]; then
     shopt -s dotglob
     # Copy contents of source directory, not the directory itself (fixes double nesting)
     mkdir -p "$INSTALL_DIR/ai-node"
-    cp -r "$AI_NODE_SRC_DIR/." "$INSTALL_DIR/ai-node/"
+    copy_component "$AI_NODE_SRC_DIR" "$INSTALL_DIR/ai-node" .env.local
     shopt -u dotglob
     echo -e "${GREEN}AI Node copied to $INSTALL_DIR/ai-node${NC}"
     
@@ -655,8 +723,13 @@ if [ -d "$AI_NODE_SRC_DIR" ]; then
 
     # The production build made in phase 3 came along with the copy. Rebuild
     # only if the @verdikta/common update above changed what it was built from.
+    # Until 2026-12-30 this read `if !"$INSTALL_DIR/…/build.sh"`, with no space after the `!`:
+    # bash looked for a command of that name, printed "No such file or directory", and neither
+    # the rebuild nor the warning below ever ran. The stale build was not served (start.sh runs
+    # the same `build.sh --if-needed` before it serves anything), but the rebuild then happened
+    # inside the first start, and a build that failed was found there and not said here.
     if [ -x "$INSTALL_DIR/ai-node/build.sh" ]; then
-        if !"$INSTALL_DIR/ai-node/build.sh" --if-needed; then
+        if ! "$INSTALL_DIR/ai-node/build.sh" --if-needed; then
             echo -e "${YELLOW}Warning: AI Node production build failed in $INSTALL_DIR/ai-node.${NC}"
             echo -e "${YELLOW}start.sh will retry it, and serve 'next dev' until a build succeeds.${NC}"
         fi
@@ -671,7 +744,8 @@ if [ -d "$EXTERNAL_ADAPTER_SRC_DIR" ]; then
     # Enable dotglob to ensure hidden files like .env are copied
     shopt -s dotglob
     mkdir -p "$INSTALL_DIR/external-adapter"
-    cp -r "$EXTERNAL_ADAPTER_SRC_DIR/." "$INSTALL_DIR/external-adapter/"
+    copy_component "$EXTERNAL_ADAPTER_SRC_DIR" "$INSTALL_DIR/external-adapter" .env
+    service_token_note "$EXTERNAL_ADAPTER_SRC_DIR/.env" "$INSTALL_DIR/external-adapter/.env"
     shopt -u dotglob
     echo -e "${GREEN}External Adapter copied to $INSTALL_DIR/external-adapter${NC}"
     

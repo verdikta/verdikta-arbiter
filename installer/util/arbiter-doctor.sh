@@ -396,9 +396,17 @@ check_chainlink_template() {
 # migration. Only fixed text and a count are printed: a job's tasks hold the credential.
 check_job_template() {
     local tool="$INSTALL_DIR/job-template.cjs" out rc=0 n
-    if [ ! -f "$tool" ] || ! command -v node >/dev/null 2>&1; then
-        emit INFO job.template "job-template.cjs not installed, or node is not on PATH" \
+    if [ ! -f "$tool" ]; then
+        emit INFO job.template "job-template.cjs not installed" \
              "Upgrade the arbiter to get it (installer/bin/upgrade-arbiter.sh)."
+        return
+    fi
+    # No Node.js is not "nothing to check": two checks did not run, and the finding says which.
+    # Until 2026-12-30 this was an INFO that also covered the missing tool, so a doctor run from a
+    # plain ssh shell (no nvm loaded) showed two checks fewer than one run where nvm was, in silence.
+    if ! node --version >/dev/null 2>&1; then
+        emit WARN job.template "not checked: Node.js is not available in this shell, so job.template and op.request_authorization did not run" \
+             "Load Node.js and run the doctor again (with nvm: . ~/.nvm/nvm.sh)."
         return
     fi
     out=$(node "$tool" check --install-dir "$INSTALL_DIR" 2>&1) || rc=$?
@@ -1260,6 +1268,23 @@ check_ai_provider_auth() {
     done <<< "$failing"
 }
 
+# _justifier_retired Provider:model -> 0 when this release knows the model as retired by its
+# provider (justifier-models.json, in the install's root or installer/util), with
+# JUSTIFIER_RETIRED_SINCE and JUSTIFIER_RETIRED_USE set. 1 when it does not, and when the list or
+# python3 is not there: no list is no finding.
+_justifier_retired() {
+    local tool="" cand out
+    JUSTIFIER_RETIRED_SINCE=""; JUSTIFIER_RETIRED_USE=""
+    for cand in "$INSTALL_DIR/justifier-models.py" "$INSTALL_DIR/installer/util/justifier-models.py"; do
+        if [ -f "$cand" ] && [ -f "${cand%.py}.json" ]; then tool="$cand"; break; fi
+    done
+    [ -n "$tool" ] || return 1
+    out=$(python3 "$tool" retired "$1" 2>/dev/null) || return 1
+    JUSTIFIER_RETIRED_SINCE=$(printf '%s' "$out" | cut -f1)
+    JUSTIFIER_RETIRED_USE=$(printf '%s' "$out" | cut -f2)
+    return 0
+}
+
 check_ai_node() {
     section_header "AI NODE"
 
@@ -1295,16 +1320,21 @@ check_ai_node() {
         justifier=$(grep -E '^JUSTIFIER_MODEL=' "$ai_env_local" | head -1 | cut -d= -f2- | tr -d '"' | tr -d "'")
         if [ -z "$justifier" ]; then
             emit FAIL ai.justifier_model "JUSTIFIER_MODEL not set in ai-node/.env.local" \
-                 "Run $INSTALL_DIR/update-justifier-model.sh to set it (e.g. OpenAI:gpt-5-nano-2025-08-07)."
+                 "Run $INSTALL_DIR/update-justifier-model.sh to set it (it lists the models this release offers)."
         elif [[ "$justifier" != *:* ]]; then
             emit FAIL ai.justifier_model "JUSTIFIER_MODEL='$justifier' is malformed (missing ':')" \
                  "Format must be Provider:model-name. Run $INSTALL_DIR/update-justifier-model.sh."
+        elif _justifier_retired "$justifier"; then
+            # Known to this release as retired by its provider (justifier-models.json). No model is
+            # called: whether a provider answers for any other model is justifier-check.sh's question.
+            emit FAIL ai.justifier_model "JUSTIFIER_MODEL=$justifier was retired by its provider (since ${JUSTIFIER_RETIRED_SINCE:-?}): no justification is written and every code-review claim fails" \
+                 "Run $INSTALL_DIR/update-justifier-model.sh --model \"${JUSTIFIER_RETIRED_USE:-Provider:model}\"${JUSTIFIER_RETIRED_USE:+ (the replacement this release offers)}."
         else
             local _prov_lc
             _prov_lc=$(printf '%s' "${justifier%%:*}" | tr '[:upper:]' '[:lower:]')
             case "$_prov_lc" in
                 openai|anthropic|xai|grok|hyperbolic|"hyperbolic api")
-                    emit PASS ai.justifier_model "JUSTIFIER_MODEL=$justifier  (routable via native key or OpenRouter)" ""
+                    emit PASS ai.justifier_model "JUSTIFIER_MODEL=$justifier  (routable via native key or OpenRouter; whether the provider answers for it: $INSTALL_DIR/justifier-check.sh)" ""
                     ;;
                 ollama|open-source)
                     # Ollama is local-only; check the daemon
@@ -1319,7 +1349,7 @@ check_ai_node() {
                         fi
                     else
                         emit FAIL ai.justifier_model "JUSTIFIER_MODEL=$justifier  but Ollama daemon NOT reachable at :11434" \
-                             "Ollama is local-only — start it + pull the model, OR switch to a non-Ollama class via $INSTALL_DIR/update-justifier-model.sh (e.g. OpenAI:gpt-5-nano-2025-08-07)."
+                             "Ollama is local-only — start it + pull the model, OR switch to a non-Ollama class via $INSTALL_DIR/update-justifier-model.sh (it lists the models this release offers)."
                     fi
                     ;;
                 *)
@@ -1377,13 +1407,10 @@ check_code_review() {
         emit INFO sandbox.skipped "code-review-check.js is not installed (upgrade-arbiter.sh deploys it)" ""
         return 0
     fi
-    if ! command -v node >/dev/null 2>&1 && [ -s "$HOME/.nvm/nvm.sh" ]; then
-        # shellcheck disable=SC1091
-        . "$HOME/.nvm/nvm.sh" >/dev/null 2>&1
-        nvm use 20.18.1 >/dev/null 2>&1
-    fi
-    if ! command -v node >/dev/null 2>&1; then
-        emit WARN sandbox.skipped "node is not on PATH: the code-review checks did not run" "Run the doctor where Node.js is loaded"
+    # Node.js was loaded once, before the first check (load_doctor_node).
+    if ! node --version >/dev/null 2>&1; then
+        emit WARN sandbox.skipped "not checked: Node.js is not available in this shell, so svc.code_runner, sandbox.runsc, sandbox.disk, sandbox.conformance, sandbox.trust, sandbox.registry and ai.code_jurors did not run" \
+             "Load Node.js and run the doctor again (with nvm: . ~/.nvm/nvm.sh)."
         return 0
     fi
     out=$(node "$helper" doctor --install-dir "$INSTALL_DIR" 2>/dev/null)
@@ -1622,6 +1649,34 @@ print_summary() {
 FINDINGS_FILE=$(mktemp)
 
 discover_config
+
+# Node.js for the checks that need it: job.template and op.request_authorization
+# (job-template.cjs), and the code-review sandbox and juror checks (code-review-check.js). nvm
+# puts it on PATH only in a shell that loads it, and a plain ssh session, cron and a boot unit do
+# not. Until 2026-12-30 the doctor loaded it late, before the code-review checks only, so the
+# job-template check before them found none: the same node showed 48 checks in one shell and 50
+# in another, and nothing said why. Loaded here, once, for every check (installer/lib/node-env.sh;
+# an install from before that library gets what the code-review check always did). A check that
+# still has no Node.js says which checks did not run.
+load_doctor_node() {
+    local lib="$INSTALL_DIR/installer/lib/node-env.sh"
+    if [ -f "$lib" ]; then
+        # shellcheck disable=SC1090
+        . "$lib"
+        load_node_env
+        return
+    fi
+    if ! node --version >/dev/null 2>&1 && [ -s "$HOME/.nvm/nvm.sh" ]; then
+        # nvm.sh is written for neither set -e nor set -u; the doctor runs with -u by now.
+        set +u
+        # shellcheck disable=SC1091
+        . "$HOME/.nvm/nvm.sh" >/dev/null 2>&1
+        nvm use 20.18.1 >/dev/null 2>&1 || nvm use default >/dev/null 2>&1
+        set -u
+    fi
+    node --version >/dev/null 2>&1 || return 1
+}
+load_doctor_node || true
 
 # Print run banner (skip when --quiet/--json keeps stdout sparse)
 if [ "$OUTPUT" = "human" ]; then
