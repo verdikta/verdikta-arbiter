@@ -274,7 +274,9 @@ done
 # The write goes through a temporary file in the same folder and a rename: the mode is kept, no
 # temporary file is left, and a folder that takes no new file (as a full disk would refuse the
 # write) leaves the file whole. Before, the file was opened for writing in place: emptied first.
+chmod 644 "$CO/ai-node/.env.local"   # a file that is not private keeps the mode it has, too
 out=$(tool --model "$first"); is "a write: ends well" "$?" "0"
+is "a write: a file of another mode keeps it" "$(stat -c '%a' "$CO/ai-node/.env.local" 2>/dev/null || stat -f '%Lp' "$CO/ai-node/.env.local")" "644"
 for f in "$IN/installer/.env" "$CO/installer/.env"; do
     is "a write: $f keeps its mode" "$(stat -c '%a' "$f" 2>/dev/null || stat -f '%Lp' "$f")" "600"
     has "a write: the rest of $f is there" "$(cat "$f")" '^PRIVATE_KEY="stand-in-for-a-key"$'
