@@ -659,25 +659,48 @@ EXTERNAL_ADAPTER_SRC_DIR="$(dirname "$INSTALLER_DIR")/external-adapter"
 CHAINLINK_NODE_SRC_DIR="$(dirname "$INSTALLER_DIR")/chainlink-node"
 CODE_RUNNER_SRC_DIR="$(dirname "$INSTALLER_DIR")/code-runner"
 
-# keep_live_env FILE / restore_live_env FILE: around a copy of a component into an install that
-# is already there (--resume-registration). The install's own env file is the node's live one:
-# its justifier model, keys and log level may have been changed there since the install
-# (update-justifier-model.sh, update-pinata-key.sh, by hand), and the checkout's copy is what
-# they were on the day of the install. Until 2026-12-30 a resume copied the checkout's over it,
-# which brought a retired justifier back on a node where it had been replaced. A rename inside
-# the file's own directory: the credentials in it go nowhere else. A copy left by a run that
-# stopped half way is put back first.
-keep_live_env() {
-    local file="$1"
-    [ "$SKIP_TO_REGISTRATION" = "true" ] || return 0
-    if [ -f "$file.live" ]; then mv -f "$file.live" "$file"; fi
-    if [ -f "$file" ]; then mv -f "$file" "$file.live"; fi
+# copy_component SRC DST LIVE_ENV: the checkout's configured component into the install.
+#
+# On a resume (--resume-registration) the install is already there, and its own env file is the
+# node's live one: its justifier model, keys and log level may have been changed there since the
+# install (update-justifier-model.sh, update-pinata-key.sh, by hand), and the checkout's copy is
+# what they were on the day of the install. Until 2026-12-30 a resume copied the checkout's over
+# it, which brought a retired justifier back on a node where it had been replaced. So on a resume
+# every entry of the component is copied but that one file, which is never touched: a copy that
+# fails or is interrupted leaves the node's settings where the node reads them. (A first version
+# renamed the file away for the length of the copy and back; a copy that stopped in between left
+# the node without its settings, under a name nothing else knew. Review, 2026-12-30.)
+# The caller has dotglob on, so "$src"/* holds the hidden entries too.
+copy_component() {
+    local src="$1" dst="$2" env_name="$3" entry
+    if [ "$SKIP_TO_REGISTRATION" != "true" ] || [ ! -f "$dst/$env_name" ]; then
+        cp -r "$src/." "$dst/"
+        return
+    fi
+    for entry in "$src"/*; do
+        [ -e "$entry" ] || [ -L "$entry" ] || continue
+        [ "$(basename "$entry")" = "$env_name" ] && continue
+        cp -r "$entry" "$dst/"
+    done
+    echo -e "${BLUE}Kept this node's own $(basename "$dst")/$env_name: a resume does not replace a live configuration with the checkout's.${NC}"
 }
-restore_live_env() {
-    local file="$1"
-    [ -f "$file.live" ] || return 0
-    mv -f "$file.live" "$file"
-    echo -e "${BLUE}Kept this node's own $(basename "$(dirname "$file")")/$(basename "$file"): a resume does not replace a live configuration with the checkout's.${NC}"
+
+# service_token_note SRC_ENV DST_ENV: after a resume kept the install's adapter settings. The
+# adapter's token (EA_API_TOKEN) is what every Chainlink job must send. Jobs made from this
+# checkout by hand (configure-node.sh) carry the CHECKOUT's token; where that is another one than
+# the node's own (a node whose tokens an upgrade created has it in the install only), the adapter
+# refuses those jobs. Compared here without printing either, and said with the command that puts
+# the adapter's own token into the live jobs under their own ids.
+service_token_note() {
+    local src_env="$1" dst_env="$2" a b
+    [ "$SKIP_TO_REGISTRATION" = "true" ] && [ -f "$src_env" ] && [ -f "$dst_env" ] || return 0
+    a="$(grep -E '^EA_API_TOKEN=' "$src_env" | tail -n 1 | cut -d= -f2- | tr -d "\"'")"
+    b="$(grep -E '^EA_API_TOKEN=' "$dst_env" | tail -n 1 | cut -d= -f2- | tr -d "\"'")"
+    [ -n "$a" ] && [ -n "$b" ] && [ "$a" != "$b" ] || return 0
+    echo -e "${YELLOW}Note: this node's adapter token is not the one in the checkout ($src_env).${NC}"
+    echo -e "${YELLOW}Chainlink jobs made from this checkout by hand (configure-node.sh) send the checkout's token, and the adapter refuses them.${NC}"
+    echo -e "${YELLOW}If jobs were made that way, give the live jobs the adapter's own token, under their own ids:${NC}"
+    echo -e "${YELLOW}  node $INSTALL_DIR/job-template.cjs check --install-dir $INSTALL_DIR   (and 'apply' where it reports a stale job)${NC}"
 }
 
 # Copy AI Node (including .env.local and other configurations)
@@ -687,9 +710,7 @@ if [ -d "$AI_NODE_SRC_DIR" ]; then
     shopt -s dotglob
     # Copy contents of source directory, not the directory itself (fixes double nesting)
     mkdir -p "$INSTALL_DIR/ai-node"
-    keep_live_env "$INSTALL_DIR/ai-node/.env.local"
-    cp -r "$AI_NODE_SRC_DIR/." "$INSTALL_DIR/ai-node/"
-    restore_live_env "$INSTALL_DIR/ai-node/.env.local"
+    copy_component "$AI_NODE_SRC_DIR" "$INSTALL_DIR/ai-node" .env.local
     shopt -u dotglob
     echo -e "${GREEN}AI Node copied to $INSTALL_DIR/ai-node${NC}"
     
@@ -723,9 +744,8 @@ if [ -d "$EXTERNAL_ADAPTER_SRC_DIR" ]; then
     # Enable dotglob to ensure hidden files like .env are copied
     shopt -s dotglob
     mkdir -p "$INSTALL_DIR/external-adapter"
-    keep_live_env "$INSTALL_DIR/external-adapter/.env"
-    cp -r "$EXTERNAL_ADAPTER_SRC_DIR/." "$INSTALL_DIR/external-adapter/"
-    restore_live_env "$INSTALL_DIR/external-adapter/.env"
+    copy_component "$EXTERNAL_ADAPTER_SRC_DIR" "$INSTALL_DIR/external-adapter" .env
+    service_token_note "$EXTERNAL_ADAPTER_SRC_DIR/.env" "$INSTALL_DIR/external-adapter/.env"
     shopt -u dotglob
     echo -e "${GREEN}External Adapter copied to $INSTALL_DIR/external-adapter${NC}"
     
