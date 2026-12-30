@@ -558,8 +558,18 @@ that fails removes what it made; a failed refresh keeps it. The runner's
 daemon has its own empty bridge `vcr0` and no iptables, so nothing there can publish a port: the
 self-test's registry uses the host network. **Never give a second dockerd `"bridge": "none"`: it deletes
 the host's `docker0` when it starts** (measured on Docker 29; `removeDefaultBridgeInterface`). A loop
-device turns a discard into a hole in its file, so `mkfs.ext4` gets `-E nodiscard` (it otherwise left
-40 GB `fallocate`d at 3 GB, measured) and the disk unit sets the device's `discard_max_bytes` to 0 for `fstrim`. `register-oracle*.sh` refuse a code class, or 5555 with code review
+device turns a discard, and a write of zeroes, into a hole in its file, so `mkfs.ext4` gets `-E nodiscard` (it
+otherwise left 40 GB `fallocate`d at 3 GB, measured) and `lazy_itable_init=0,lazy_journal_init=0` (left lazy, ext4
+zeroes its inode tables after the first mount: 1,280 MiB of holes in a 40 GB image), and the disk unit sets the
+device's `discard_max_bytes` to 0. **That setting stops a trim from kernel 5.19 on only.** Before it (Ubuntu 22.04's
+5.15, 20.04's 5.4) the block layer asks a queue flag, not the limit, so the unit's check reads 0 and a trim of the
+mount still punches the image's free space out: on the first 5.15 server a fully allocated image was at 3 GB half
+an hour after a repair (2026-12-29; from the kernel's source and that server's two figures, not reproduced: neither
+CI's runners nor Docker Desktop have such a kernel). Nothing of ours trims; whatever trims every mounted
+filesystem does. So the allocation is a reserve made at every start of the unit, and the doctor's `sandbox.disk`
+judges what matters when it is short: whether the filesystem beside the image has room for the missing bytes with
+10 GB to spare (PASS, saying so), and WARN only when it has not. Do not make a hole in the image a warning again:
+a node then warns about its own fresh install and after every trim, with a repair that does not hold. `register-oracle*.sh` refuse a code class, or 5555 with code review
 on, without a pass, and one job on both code classes. `code-runner/start.sh` refuses any Docker
 endpoint but its own socket. The token, the pass and the lock are in `<install>/code-runner-state/`, outside
 what an upgrade replaces. Operator notes: `installer/docs/maintenance/code-review-sandbox.md`.
@@ -610,7 +620,8 @@ the stake and hash chains) / `unregister-oracle.sh` (`requestExit`, rerun after 
 `apply-chainlink-loopback.sh` (port exposure, below),
 `regenerate-chainlink-config.sh` / `apply-chainlink-finality-tolerance.sh` (Chainlink config from the template, §8),
 `job-template.cjs` (`node job-template.cjs check|apply`: this release's job template on the live
-jobs, under their own ids, §8).
+jobs, under their own ids, §8), `justifier-check.sh` (asks the configured justifier one question, §8)
+and `justifier-models.py` / `.json` (the justifier models this release offers).
 
 **The doctor's log text goes through `redact_log`.** Chainlink logs to stderr,
 with its RPC URLs whole and the provider keys in their paths; the doctor once
@@ -1018,6 +1029,12 @@ key raises a watchdog alert").
   `container_private_file` for `secrets.toml` and `.api`, which the container must
   read: 0600 plus one ACL entry for uid 14933, or 0644 as before where no ACL can be
   set (no `setfacl`, or a Docker that remaps uids). Never 0600 without the entry.
+  A provider's minimal Ubuntu image has no `acl` package: the first node installed
+  from one ended with both files 0644 and two doctor warnings on a fresh install
+  (2026-12-29). The install's Chainlink step now adds it first (`ensure_setfacl`:
+  root or sudo without a password, apt told to ask nothing, never fatal), and
+  Docker's prerequisites carry it. An upgrade installs no package: there the
+  doctor's hint names `apt-get install acl` and `private-files.sh apply`.
   `configure-service-auth.cjs configure` also makes the `.bak*` copies of the env
   files and `installer/.env`, `.api_keys`, `.postgres`, `.chainlink` and
   `chainlink-node/info.txt` 0600 on every install and upgrade.
@@ -1080,6 +1097,95 @@ key raises a watchdog alert").
   `job-template.cjs` does not touch), both after the restart.
   `migrate-operator.sh` reads the v1 keeper's registry and stops at its plan on
   a v2 keeper (`lib/migration.js`).
+- **Node.js reaches a fresh server in step 2, and only `installer/lib/node-env.sh` carries it
+  to the rest.** `setup-environment.sh` installs it through nvm into its own shell. `install.sh`
+  runs each step as a child `bash`, and until 2026-12-29 neither its own `node` calls nor
+  `configure-node.sh` (step 8) loaded nvm: the first unattended install of a server that had
+  never had nvm ended with `configure-node.sh: line 72: node: command not found`, exit 127, by
+  agent or by hand (every earlier install had an nvm from before). On the way `install.sh` had
+  skipped the `@verdikta/common` update with a warning that named no reason. `install.sh` now
+  calls `require_node_env` right after step 2, so every later step inherits the PATH, and
+  before step 9 for `--resume-registration`; `configure-node.sh` calls it too, for a run by
+  hand. A script that calls `node`, `npm` or `npx` does the same: it never assumes the caller's
+  PATH. "Runs" is `node --version` succeeding, and nvm.sh is read with `set -e` and `set -u`
+  off (it is written for neither). `install-node-path.test.sh` runs the real `install.sh` and
+  `configure-node.sh` with no node on PATH and no nvm in HOME, and holds the run without the
+  loader calls, which ends as the real one did. Run once for real in a clean Ubuntu 22.04
+  container (2026-12-29; real nvm, Node.js and Chainlink 2.23.0, a local chain in place of Base
+  Sepolia): this release ends with exit 0 after its nine steps, the one before it with exit 127
+  at step 8. **There is no resume at a failed step.** A second `install.sh` removes
+  `installer/.contracts` and deploys a new operator contract; `--resume-registration` skips
+  steps 1 to 8 and leaves out the key funding and the sandbox. An install that failed at step 8
+  is finished on its first contract by running `configure-node.sh` by hand and then
+  `--resume-registration` (`installer/docs/installation/unattended.md`, "If an install stops
+  part way"; done once in that container). **The doctor loads Node.js itself, before its first
+  check** (`load_doctor_node`): it used to load it before the code-review checks only, so
+  `job.template` and `op.request_authorization` were dropped with an INFO in a shell without
+  nvm, and the same node showed 48 checks from a plain ssh session and 50 from a shell with nvm
+  (2026-12-29). A check that has no Node.js is a WARN that names every check that did not run.
+  **`if ! cmd`, never `if !cmd`.** `install.sh` had `if !"$INSTALL_DIR/ai-node/build.sh"
+  --if-needed`: bash ran a command named `!/…/build.sh`, and neither the rebuild after the
+  common update nor its warning ever ran (no stale build was served: `start.sh` runs the same
+  check). `install-node-path.test.sh` searches every shell script for the pattern.
+- **An unattended run's log holds no address** (`_va_public`, `log_url` in
+  `installer/lib/prompts.sh`). `prompt_value` echoed its answer whole, so the two RPC lists of
+  an install were in the job log with the provider's key (2026-12-29); the upgrade's and
+  `update-rpc-endpoints.sh`'s questions also carry the node's current lists in their own
+  text. An answer with `://` in it is written `(provided, N chars)`, a question's addresses
+  `(address hidden)`, and an endpoint a script lists is named by its host in an unattended
+  run. A new place that prints an endpoint goes through `log_url`. `prompts-lib.test.sh`
+  (which ended with an `echo` until then, so a failed case never failed the run). **The rule is
+  where the lines go, not how the questions are answered**: an interactive run whose output is
+  piped ("install.sh 2>&1 | tee log") writes a log too. An address is shown whole only when the
+  script's own standard output and standard error are both a terminal (`shows_addresses`, read
+  when the library is sourced: inside `$(...)` the output never is one); the questions' own text
+  goes through `_va_prompt`.
+- **The justifier models a release offers are data: `installer/util/justifier-models.json`.**
+  The install's menu was ten `echo` lines, and its first, the default of every unattended
+  install, was `gpt-5-nano-2025-08-07`, which OpenAI retired in December 2026: a node
+  installed with it registers and then fails every code-review claim at the justifier
+  (`CODE_REVIEW_JUSTIFIER_FAILED`) and writes no justification for anything else. The file
+  holds the models offered, in menu order, and the ones known to be retired;
+  `justifier-models.py` reads it for the shell (python3 only: `validate-answers.sh` runs
+  before anything is installed). `installer/lib/justifier.sh` asks (a choice number or
+  `Provider:model`, at the prompt and in `VA_JUSTIFICATION_MODEL`); the default is the first
+  model one of the operator's keys serves. `validate-answers.sh`, `update-justifier-model.sh`
+  and the upgrade refuse a retired model, and the doctor's `ai.justifier_model` fails on one.
+  `code-runner/test/unit/justifierModels.test.js` holds every offered model to the models the
+  pinned `@verdikta/common` names for a class or a code class, so a model common drops fails
+  a test at the bump: refresh the file then, and move what a provider retired to `retired`.
+  No script writes a model name of its own (`justifier-models.test.sh` greps for one).
+  **The choice is kept in four files, and a tool that changes it writes all four**: the
+  install's `ai-node/.env.local` (the one the AI Node reads), `installer/.env` in the install
+  and in the checkout (`JUSTIFICATION_MODEL_PROVIDER` / `_NAME`, which `install-ai-node.sh`
+  applies), and the checkout's `ai-node/.env.local`. `update-justifier-model.sh` wrote the
+  first only until 2026-12-30. An upgrade never brought an old model back (it keeps the
+  install's `.env.local`), but `install.sh --resume-registration` copied the checkout's
+  components over the install, env files included: a resume now keeps the install's own
+  `ai-node/.env.local` and `external-adapter/.env` (`keep_live_env`), because they are the
+  node's live settings and the checkout's are what they were on the day of the install. The
+  resume copies every entry of the component but that file (`copy_component`): the file is never
+  moved, so a copy that fails leaves the node's settings in place. **A model name is written into
+  files the installer reads as shell** (`JUSTIFICATION_MODEL_NAME="..."` in `installer/.env`), so
+  the tool holds it to the characters model names have before it writes anything, and every write
+  goes to a temporary file in the same folder and is renamed over the target: these files hold
+  the node's keys, and a write in place on a full disk empties them. **Every upgrade says when the
+  node's model is a retired one**, on its last lines too, whatever its questions are answered
+  with; until 2026-12-30 those lines stood inside the API-key review, which an unattended upgrade
+  never enters, and the test ran them cut out of the script. `VA_UPGRADE_UPDATE_JUSTIFIER=y` with
+  `VA_JUSTIFIER_MODEL` changes the model through the tool, before anything is stopped.
+  `upgrade-justifier.test.sh` runs the real `upgrade-arbiter.sh` from its first line: a test of
+  the upgrade that cuts lines out of it proves nothing about what an upgrade reaches.
+  `justifier-check.sh` judges the install it lies in, or the one at its usual place, never a
+  checkout's own `ai-node/.env.local`. A choice NUMBER is a position in one release's list:
+  `validate-answers.sh` prints what it stands for, and the docs say to write the name.
+  **None of this calls a provider.** `justifier-check.sh` does: one short question to the
+  configured justifier through the running AI Node (`POST /api/generate`), PASS / FAIL /
+  UNKNOWN, the reason in its own words and never the provider's. It spends a few tokens, so it
+  is a tool of its own and not a doctor check; a Verdikta agent runs it before it registers
+  a node. Known gap, not fixed here: in text mode the route splits `JUSTIFIER_MODEL` at every
+  colon (`route.ts`, `split(':')`), so an Ollama justifier loses its tag there, while code
+  mode and the check split at the first.
 - `set -e` is used in installer scripts — check exit codes carefully when editing.
 - **`upgrade-arbiter.sh` also has `trap cleanup_on_error ERR`, and the ERR trap
   fires on any failing plain command whether or not errexit is on.** So

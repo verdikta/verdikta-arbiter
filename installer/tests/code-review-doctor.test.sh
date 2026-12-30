@@ -77,6 +77,12 @@ cat > "$T/bin/docker" <<'E'
 [ -n "${STUB_DOCKER_LOG:-}" ] && echo "$*" >> "$STUB_DOCKER_LOG"
 echo "${STUB_ROOTDIR:-$STUB_MOUNT/docker}"
 E
+# The free space of the filesystem the sandbox's disk image lies on, as `df -B1 --output=avail` gives it.
+cat > "$T/bin/df" <<'E'
+#!/bin/bash
+[ "${STUB_AVAIL:-}" = fail ] && exit 1
+printf '       Avail\n%s\n' "${STUB_AVAIL:-214748364800}"
+E
 chmod +x "$T/bin/"*
 # The fake services: a request's token decides 401, bodies come from files.
 cat > "$T/srv.js" <<'E'
@@ -244,9 +250,35 @@ good; out=$(STUB_SOURCE=/dev/sda1 run); is_sev "not a loop device" "$out" sandbo
 good; out=$(STUB_ROOTDIR=/var/lib/docker run); is_sev "the daemon stores elsewhere" "$out" sandbox.disk FAIL
 good; edit "$T/runner.json" 'd.dataRoot.freeBytes=1000000000'; out=$(run); is_sev "low space" "$out" sandbox.disk WARN
 
-# A sparse image, as fstrim would leave one: its writes spend the root filesystem.
+# A sparse image, as a trim of the mount leaves one (a loop device punches holes for it, and on
+# a kernel before 5.19 the unit cannot stop that): 40 GB with nothing allocated. What the check
+# judges is whether the filesystem beside the image has room for what is missing, with 10 GB to
+# spare. 2026-12-29: a node warned on its own fresh install, and again half an hour after a
+# repair that had allocated the image in full.
 good; python3 -c 'import sys; f=open(sys.argv[1],"wb"); f.truncate(40*1024**3); f.close()' "$M.img" 2>/dev/null || truncate -s 40G "$M.img"
-out=$(run); is_sev "a sparse image" "$out" sandbox.disk WARN; has "a sparse image says what to run" "$out" "fallocate"; rm -f "$M.img"
+# 200 GB free beside it: nothing to do, and the finding says what it saw.
+out=$(STUB_AVAIL=214748364800 run); is_sev "a sparse image with room beside it" "$out" sandbox.disk PASS
+has "room beside it: the holes are said" "$out" "40 GB of its image are not allocated"
+has "room beside it: and what covers them" "$out" "the 200 GB free beside the image cover them"
+hasnt "room beside it: no repair is asked for" "$(echo "$out" | grep sandbox.disk)" "fallocate"
+# Exactly enough (40 GB missing + 10 GB to spare) passes; one byte less warns.
+out=$(STUB_AVAIL=53687091200 run); is_sev "just enough room" "$out" sandbox.disk PASS
+out=$(STUB_AVAIL=53687091199 run); is_sev "one byte short" "$out" sandbox.disk WARN
+# 30 GB free: the sandbox's writes can fill that filesystem. A WARN with both ways out.
+out=$(STUB_AVAIL=32212254720 run); is_sev "a sparse image without room beside it" "$out" sandbox.disk WARN
+has "no room: the figures" "$out" "the 40 GB that are missing do not fit the 30 GB free on its filesystem with 10 GB to spare"
+has "no room: what to run" "$out" "fallocate -l 42949672960"
+has "no room: and that a trim can undo it" "$out" "what holds is room beside the image"
+# The free space cannot be read: not a pass.
+out=$(STUB_AVAIL=fail run); is_sev "a sparse image, free space unreadable" "$out" sandbox.disk WARN
+has "unreadable: says so" "$out" "could not be read"
+# A sparse image does not hide the other thing the check looks at: room for an image pull.
+good; edit "$T/runner.json" 'd.dataRoot.freeBytes=1000000000'; out=$(STUB_AVAIL=214748364800 run); is_sev "sparse with room, and low space inside" "$out" sandbox.disk WARN
+has "low space inside is what is said" "$out" "the largest env image needs"
+rm -f "$M.img"
+# An image allocated in full says nothing about holes.
+good; python3 -c 'import sys; f=open(sys.argv[1],"wb"); f.write(b"x"*1048576); f.close()' "$M.img"
+out=$(run); is_sev "an allocated image" "$out" sandbox.disk PASS; hasnt "an allocated image: no word of holes" "$out" "not allocated"; rm -f "$M.img"
 
 # --- sandbox.conformance
 good; rm -f "$I/code-runner-state/conformance.json"; out=$(run); is_sev "no pass" "$out" sandbox.conformance FAIL

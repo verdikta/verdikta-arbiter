@@ -64,9 +64,38 @@ has   "unmeasured: INFO" "$out" "^INFO	job.template	could not measure"
 hasnt "unmeasured: nothing said of the operator" "$out" "op.request_authorization"
 hasnt "unmeasured: not a failure" "$out" "^FAIL"
 
+# No Node.js in this shell (a plain ssh session on a node whose Node.js comes from nvm): the two
+# checks did not run, and that is said as a WARN that names them. Until 2026-12-30 it was the same
+# INFO as a missing tool, and a doctor showed two checks fewer in one shell than in another.
+mkdir -p "$T/nonode"; printf '#!/bin/bash\necho "node: command not found" >&2\nexit 127\n' > "$T/nonode/node"; chmod +x "$T/nonode/node"
+out=$(PATH="$T/nonode:$PATH" run 0 "$V1_OK")
+has   "no Node.js: WARN, not INFO" "$out" "^WARN	job.template	not checked: Node.js is not available in this shell"
+has   "no Node.js: names both checks" "$out" "job.template and op.request_authorization did not run"
+has   "no Node.js: says what to do" "$out" "Load Node.js and run the doctor again"
+[ "$(echo "$out" | wc -l | tr -d ' ')" = "1" ] && ok || bad "no Node.js: expected one finding: $out"
+
 rm "$T/install/job-template.cjs"
 out=$(run 0 "")
 has   "not installed: INFO" "$out" "^INFO	job.template	job-template.cjs not installed"
+
+# The doctor loads Node.js once, before its first check, through the installer's own loader.
+l_load=$(grep -n '^load_doctor_node || true$' "$DOCTOR" | cut -d: -f1)
+l_first=$(grep -n '^check_config$' "$DOCTOR" | cut -d: -f1)
+[ -n "$l_load" ] && [ -n "$l_first" ] && [ "$l_load" -lt "$l_first" ] && ok || bad "the doctor does not load Node.js before its first check ($l_load, $l_first)"
+loader=$(awk '/^load_doctor_node\(\) \{$/{p=1} p{print} p&&/^}$/{exit}' "$DOCTOR")
+mkdir -p "$T/home/.nvm/versions/node/v20.18.1/bin" "$T/inst/installer/lib"
+cp "$(dirname "$DOCTOR")/../lib/node-env.sh" "$T/inst/installer/lib/"
+# Like the real nvm.sh: it finds its own directory when NVM_DIR is not set.
+printf 'NVM_DIR="${NVM_DIR:-$HOME/.nvm}"\nnvm() { [ "$1" = use ] && PATH="$NVM_DIR/versions/node/v20.18.1/bin:$PATH"; return 0; }\n' > "$T/home/.nvm/nvm.sh"
+printf '#!/bin/bash\necho v20.18.1\n' > "$T/home/.nvm/versions/node/v20.18.1/bin/node"; chmod +x "$T/home/.nvm/versions/node/v20.18.1/bin/node"
+# A shell with no working node (the stand-in above is first on PATH), nvm in HOME: the doctor's
+# loader makes node run, with the installer's library and, on an install older than it, without.
+for inst in "$T/inst" "$T/older-install"; do
+    out=$(env -i HOME="$T/home" PATH="$T/nonode:$PATH" INSTALL_DIR="$inst" bash -c 'set -u; eval "$1"; load_doctor_node; echo "rc=$? $(node --version 2>&1)"' _ "$loader" 2>&1)
+    has "the loader finds nvm's Node.js ($(basename "$inst"))" "$out" "rc=0 v20.18.1"
+done
+out=$(env -i HOME="$T/nohome" PATH="$T/nonode:$PATH" INSTALL_DIR="$T/inst" bash -c 'set -u; eval "$1"; load_doctor_node; echo "rc=$?"' _ "$loader" 2>&1)
+has "no Node.js anywhere: the loader says so, and the doctor goes on" "$out" "rc=1"
 
 echo "pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

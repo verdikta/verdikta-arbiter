@@ -266,7 +266,10 @@ install_docker() {
                 # Install prerequisites. bzip2 is not Docker's: the code-review sandbox unpacks
                 # gVisor with it, a minimal server image has none, and code-review-sandbox.sh
                 # installs no package (apt can restart Docker). Here no Docker exists yet.
+                # acl (setfacl) is not Docker's either: the Chainlink step makes its two
+                # credential files private to the operator and the container with it.
                 sudo apt-get install -y \
+                    acl \
                     apt-transport-https \
                     bzip2 \
                     ca-certificates \
@@ -1003,164 +1006,28 @@ EOL
     echo -e "${YELLOW}This model combines individual model responses into a coherent explanation.${NC}"
     echo ""
     
-    # Determine whether OpenRouter covers commercial models
-    HAS_OPENROUTER="false"
-    if [ -n "$OPENROUTER_API_KEY" ]; then
-        HAS_OPENROUTER="true"
+    # What this release offers, the default for the keys given above and the models known to
+    # be retired are data (installer/util/justifier-models.json; installer/lib/justifier.sh
+    # asks). The answer is a choice number or Provider:model, at the prompt and in
+    # VA_JUSTIFICATION_MODEL alike.
+    if [ ! -f "$INSTALLER_DIR/lib/justifier.sh" ]; then
+        echo -e "${RED}Error: justifier library not found at $INSTALLER_DIR/lib/justifier.sh${NC}"
+        exit 1
+    fi
+    source "$INSTALLER_DIR/lib/justifier.sh"
+    if ! choose_justifier_model "$INSTALLER_DIR/util/justifier-models.py"; then
+        exit 1
     fi
 
-    # Display available justification models with updated options
-    echo -e "${BLUE}Available Justification Models:${NC}"
-    if [ "$HAS_OPENROUTER" = "true" ]; then
-        echo -e "  1) gpt-5-nano-2025-08-07 (OpenAI) - Recommended default"
-        echo -e "  2) gpt-5-mini-2025-08-07 (OpenAI) - Balanced performance"
-        echo -e "  3) gpt-5-2025-08-07 (OpenAI) - Highest quality"
-        echo -e "  4) claude-sonnet-4-20250514 (Anthropic) - Excellent reasoning"
-        echo -e "  5) claude-3-7-sonnet-20250219 (Anthropic) - Strong performance"
-        echo -e "  6) moonshotai/Kimi-K2-Instruct (Hyperbolic) - Fast, cost-effective"
-        echo -e "  7) grok-4-1-fast-non-reasoning (xAI) - Advanced reasoning"
-    else
-        echo -e "  1) gpt-5-nano-2025-08-07 (OpenAI) - Recommended default (requires OpenAI API key)"
-        echo -e "  2) gpt-5-mini-2025-08-07 (OpenAI) - Balanced performance (requires OpenAI API key)"
-        echo -e "  3) gpt-5-2025-08-07 (OpenAI) - Highest quality (requires OpenAI API key)"
-        echo -e "  4) claude-sonnet-4-20250514 (Anthropic) - Excellent reasoning (requires Anthropic API key)"
-        echo -e "  5) claude-3-7-sonnet-20250219 (Anthropic) - Strong performance (requires Anthropic API key)"
-        echo -e "  6) moonshotai/Kimi-K2-Instruct (Hyperbolic) - Fast, cost-effective (requires Hyperbolic API key)"
-        echo -e "  7) grok-4-1-fast-non-reasoning (xAI) - Advanced reasoning (requires xAI API key)"
-    fi
-    echo -e "  8) gemma3n:e4b (Ollama) - Recommended for open source (no API key required)"
-    echo -e "  9) deepseek-r1:8b (Ollama) - Good reasoning, free (no API key required)"
-    echo -e "  10) llama3.1:8b (Ollama) - Reliable, free (no API key required)"
-    echo ""
-    
-    # Provide intelligent recommendations based on API keys
-    echo -e "${BLUE}💡 Recommendations based on your configuration:${NC}"
-    if [ "$HAS_OPENROUTER" = "true" ]; then
-        echo -e "${GREEN}   • OpenRouter key detected - all commercial models are available via OpenRouter${NC}"
-        DEFAULT_CHOICE=1
-    elif [ -n "$OPENAI_API_KEY" ]; then
-        echo -e "${GREEN}   • You have an OpenAI key - Option 1 (gpt-5-nano) recommended${NC}"
-        DEFAULT_CHOICE=1
-    elif [ -n "$ANTHROPIC_API_KEY" ]; then
-        echo -e "${YELLOW}   • You have Anthropic key only - Option 4 (claude-sonnet-4) recommended${NC}"
-        DEFAULT_CHOICE=4
-    elif [ -n "$HYPERBOLIC_API_KEY" ]; then
-        echo -e "${YELLOW}   • You have Hyperbolic key - Option 6 (Kimi-K2) recommended for cost-effective performance${NC}"
-        DEFAULT_CHOICE=6
-    elif [ -n "$XAI_API_KEY" ]; then
-        echo -e "${YELLOW}   • You have xAI key - Option 7 (grok-4-1-fast-non-reasoning) recommended for advanced reasoning${NC}"
-        DEFAULT_CHOICE=7
-    else
-        echo -e "${YELLOW}   • No API keys provided - Option 8 (gemma3n:e4b) recommended for open source${NC}"
-        DEFAULT_CHOICE=8
-    fi
-    echo ""
-    
-    # Load existing justification model if available
-    if [ -n "$JUSTIFICATION_MODEL_PROVIDER" ] && [ -n "$JUSTIFICATION_MODEL_NAME" ]; then
-        echo -e "${GREEN}Current selection: ${JUSTIFICATION_MODEL_PROVIDER} - ${JUSTIFICATION_MODEL_NAME}${NC}"
-    fi
-    
-    while true; do
-        prompt_value "Select justification model (1-10) [${DEFAULT_CHOICE}]: " justification_choice VA_JUSTIFICATION_MODEL
-        
-        # Default to recommended choice if empty
-        if [ -z "$justification_choice" ]; then
-            justification_choice=$DEFAULT_CHOICE
-        fi
-        
-        case "$justification_choice" in
-            1)
-                JUSTIFICATION_MODEL_PROVIDER="OpenAI"
-                JUSTIFICATION_MODEL_NAME="gpt-5-nano-2025-08-07"
-                echo -e "${GREEN}Selected: OpenAI GPT-5 Nano${NC}"
-                break
-                ;;
-            2)
-                JUSTIFICATION_MODEL_PROVIDER="OpenAI"
-                JUSTIFICATION_MODEL_NAME="gpt-5-mini-2025-08-07"
-                echo -e "${GREEN}Selected: OpenAI GPT-5 Mini${NC}"
-                break
-                ;;
-            3)
-                JUSTIFICATION_MODEL_PROVIDER="OpenAI"
-                JUSTIFICATION_MODEL_NAME="gpt-5-2025-08-07"
-                echo -e "${GREEN}Selected: OpenAI GPT-5${NC}"
-                break
-                ;;
-            4)
-                JUSTIFICATION_MODEL_PROVIDER="Anthropic"
-                JUSTIFICATION_MODEL_NAME="claude-sonnet-4-20250514"
-                echo -e "${GREEN}Selected: Anthropic Claude Sonnet 4${NC}"
-                break
-                ;;
-            5)
-                JUSTIFICATION_MODEL_PROVIDER="Anthropic"
-                JUSTIFICATION_MODEL_NAME="claude-3-7-sonnet-20250219"
-                echo -e "${GREEN}Selected: Anthropic Claude 3.7 Sonnet${NC}"
-                break
-                ;;
-            6)
-                JUSTIFICATION_MODEL_PROVIDER="Hyperbolic"
-                JUSTIFICATION_MODEL_NAME="moonshotai/Kimi-K2-Instruct"
-                echo -e "${GREEN}Selected: Hyperbolic Kimi-K2 (Fast & Cost-Effective)${NC}"
-                break
-                ;;
-            7)
-                JUSTIFICATION_MODEL_PROVIDER="xAI"
-                JUSTIFICATION_MODEL_NAME="grok-4-1-fast-non-reasoning"
-                echo -e "${GREEN}Selected: xAI Grok 4.1 (Advanced Reasoning)${NC}"
-                break
-                ;;
-            8)
-                JUSTIFICATION_MODEL_PROVIDER="Ollama"
-                JUSTIFICATION_MODEL_NAME="gemma3n:e4b"
-                echo -e "${GREEN}Selected: Ollama Gemma 3N${NC}"
-                break
-                ;;
-            9)
-                JUSTIFICATION_MODEL_PROVIDER="Ollama"
-                JUSTIFICATION_MODEL_NAME="deepseek-r1:8b"
-                echo -e "${GREEN}Selected: Ollama DeepSeek R1${NC}"
-                break
-                ;;
-            10)
-                JUSTIFICATION_MODEL_PROVIDER="Ollama"
-                JUSTIFICATION_MODEL_NAME="llama3.1:8b"
-                echo -e "${GREEN}Selected: Ollama Llama 3.1 8B${NC}"
-                break
-                ;;
-            *)
-                echo -e "${RED}Invalid choice. Please enter 1-10.${NC}"
-                ;;
-        esac
-    done
-    
-    # Validate that the user has the required API key for their selection (OpenRouter covers all commercial providers)
-    if [ "$HAS_OPENROUTER" = "false" ]; then
-        if [ "$JUSTIFICATION_MODEL_PROVIDER" = "OpenAI" ] && [ -z "$OPENAI_API_KEY" ]; then
-            echo -e "${YELLOW}Warning: You selected an OpenAI model but no OpenAI or OpenRouter API key was provided.${NC}"
-            echo -e "${YELLOW}You can set this later or the system will fall back to available models.${NC}"
-        elif [ "$JUSTIFICATION_MODEL_PROVIDER" = "Anthropic" ] && [ -z "$ANTHROPIC_API_KEY" ]; then
-            echo -e "${YELLOW}Warning: You selected an Anthropic model but no Anthropic or OpenRouter API key was provided.${NC}"
-            echo -e "${YELLOW}You can set this later or the system will fall back to available models.${NC}"
-        elif [ "$JUSTIFICATION_MODEL_PROVIDER" = "Hyperbolic" ] && [ -z "$HYPERBOLIC_API_KEY" ]; then
-            echo -e "${YELLOW}Warning: You selected a Hyperbolic model but no Hyperbolic or OpenRouter API key was provided.${NC}"
-            echo -e "${YELLOW}You can set this later or the system will fall back to available models.${NC}"
-        elif [ "$JUSTIFICATION_MODEL_PROVIDER" = "xAI" ] && [ -z "$XAI_API_KEY" ]; then
-            echo -e "${YELLOW}Warning: You selected an xAI model but no xAI or OpenRouter API key was provided.${NC}"
-            echo -e "${YELLOW}You can set this later or the system will fall back to available models.${NC}"
-        fi
-    fi
-    
     # Save justification model configuration
+    # The old line goes and the new one is appended: a model name can hold a "/" (the Hyperbolic
+    # ones do), which the `s/.../.../` this used to be read as the end of its expression.
     for var in JUSTIFICATION_MODEL_PROVIDER JUSTIFICATION_MODEL_NAME; do
-        var_value=$(eval echo \$$var)
+        var_value="${!var}"
         if grep -q "^$var=" "$INSTALLER_DIR/.env" 2>/dev/null; then
-            sed -i "s/^$var=.*/$var=\"$var_value\"/" "$INSTALLER_DIR/.env"
-        else
-            echo "$var=\"$var_value\"" >> "$INSTALLER_DIR/.env"
+            sed -i.bak "/^$var=/d" "$INSTALLER_DIR/.env" && rm -f "$INSTALLER_DIR/.env.bak"
         fi
+        echo "$var=\"$var_value\"" >> "$INSTALLER_DIR/.env"
     done
     echo -e "${GREEN}Justification model configuration saved: ${JUSTIFICATION_MODEL_PROVIDER} - ${JUSTIFICATION_MODEL_NAME}${NC}"
     

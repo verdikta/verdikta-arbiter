@@ -168,6 +168,31 @@ report_container_private_files() {
 
 _private_files_tool() { echo "${PRIVATE_FILES_TOOL:-${BASH_SOURCE[0]}}"; }
 
+# ensure_setfacl -> 0 when setfacl is there afterwards. Where it is missing it installs the `acl`
+# package, if apt can be used without a question (root, or sudo without a password), and says so.
+#
+# A provider's minimal Ubuntu image has no `acl` package. On the first server installed from one
+# (2026-12-29) both credential files stayed 0644, the install printed two notes and the doctor
+# warned twice (sec.credential_files) on a node that had just been installed. For the install's
+# Chainlink step only, before it makes the two files: Docker runs by then, and `acl` is one small
+# package whose library is part of the base system, so nothing that runs is restarted for it. An
+# upgrade installs no package: on a node that already runs, the doctor's hint names the command.
+ensure_setfacl() {
+    command -v setfacl >/dev/null 2>&1 && return 0
+    command -v apt-get >/dev/null 2>&1 || return 1
+    local as_root=""
+    if [ "$(id -u)" != "0" ]; then
+        sudo -n true 2>/dev/null || return 1
+        as_root="sudo -n"
+    fi
+    echo "Installing the 'acl' package (setfacl): the Chainlink credential files are made private with it." >&2
+    $as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq acl >/dev/null 2>&1 \
+        || { $as_root env DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1 \
+             && $as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq acl >/dev/null 2>&1; } \
+        || true
+    command -v setfacl >/dev/null 2>&1
+}
+
 # apply_container_private_files DIR -> container_private_file on each credential file that exists,
 # then the report. Returns 1 when either file is not private afterwards. Never fails its caller's
 # errexit by itself: call it with `|| rc=$?`.

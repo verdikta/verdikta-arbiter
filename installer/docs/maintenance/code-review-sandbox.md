@@ -190,4 +190,15 @@ claim. Any other lock, a runner whose `.env` points at another lock file, or any
 
 A disk image is never resized. For another size: `disable --purge`, then `enable --disk-gb N`.
 
+**The disk image and `sandbox.disk`.** The image is allocated in full when it is made and again at every
+start of its unit, so that the sandbox's writes cannot be what fills the filesystem the image lies on. A trim
+of that mount can give the space back: on a kernel before 5.19 (Ubuntu 22.04 runs 5.15) a loop device punches
+a hole for every discard, and nothing the unit sets stops it. The installer runs no trim; a hypervisor's guest
+agent, on the provider's schedule, or an `fstrim -a` by hand trims every mounted filesystem. So the doctor does
+not judge the allocation figure. It passes while the filesystem beside the image has room for what is missing
+with 10 GB to spare, and says how much is unallocated. It warns when that room is not there: free space on
+that filesystem, or reserve the image's again with the `fallocate` line the warning gives, knowing that the
+next trim can undo it. `df -h /var/lib` and `du -h --apparent-size` against `du -h` of the image show both
+figures.
+
 If the lock was left behind (a killed upgrade), `/health` is 503 and the doctor names the file; remove it by hand.

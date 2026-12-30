@@ -987,6 +987,25 @@ print(n, stale)' "$cs_dir" 2>/dev/null || echo "? 0")
     fi
 }
 
+# _justifier_retired Provider:model -> 0 when the release knows the model as retired by its
+# provider (justifier-models.json: the install's own copy, or one lying beside this script), with
+# JUSTIFIER_RETIRED_SINCE and JUSTIFIER_RETIRED_USE set. 1 when it does not, and when the list or
+# python3 is not there: no list is no finding. The same rule as arbiter-doctor.sh; until
+# 2026-12-30 this variant passed a retired model (review).
+_justifier_retired() {
+    local tool="" cand out
+    JUSTIFIER_RETIRED_SINCE=""; JUSTIFIER_RETIRED_USE=""
+    for cand in "$INSTALL_DIR/justifier-models.py" "$INSTALL_DIR/installer/util/justifier-models.py" \
+                "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/justifier-models.py"; do
+        if [ -f "$cand" ] && [ -f "${cand%.py}.json" ]; then tool="$cand"; break; fi
+    done
+    [ -n "$tool" ] || return 1
+    out=$(python3 "$tool" retired "$1" 2>/dev/null) || return 1
+    JUSTIFIER_RETIRED_SINCE=$(printf '%s' "$out" | cut -f1)
+    JUSTIFIER_RETIRED_USE=$(printf '%s' "$out" | cut -f2)
+    return 0
+}
+
 check_ai_node() {
     section_header "AI NODE"
 
@@ -1022,16 +1041,20 @@ check_ai_node() {
         justifier=$(grep -E '^JUSTIFIER_MODEL=' "$ai_env_local" | head -1 | cut -d= -f2- | tr -d '"' | tr -d "'")
         if [ -z "$justifier" ]; then
             emit FAIL ai.justifier_model "JUSTIFIER_MODEL not set in ai-node/.env.local" \
-                 "Run $INSTALL_DIR/update-justifier-model.sh to set it (e.g. OpenAI:gpt-5-nano-2025-08-07)."
+                 "Run $INSTALL_DIR/update-justifier-model.sh to set it (it lists the models this release offers)."
         elif [[ "$justifier" != *:* ]]; then
             emit FAIL ai.justifier_model "JUSTIFIER_MODEL='$justifier' is malformed (missing ':')" \
                  "Format must be Provider:model-name. Run $INSTALL_DIR/update-justifier-model.sh."
+        elif _justifier_retired "$justifier"; then
+            # Known to the release as retired by its provider (justifier-models.json). No model is called.
+            emit FAIL ai.justifier_model "JUSTIFIER_MODEL=$justifier was retired by its provider (since ${JUSTIFIER_RETIRED_SINCE:-?}): no justification is written and every code-review claim fails" \
+                 "Run $INSTALL_DIR/update-justifier-model.sh --model \"${JUSTIFIER_RETIRED_USE:-Provider:model}\"${JUSTIFIER_RETIRED_USE:+ (the replacement this release offers)}."
         else
             local _prov_lc
             _prov_lc=$(printf '%s' "${justifier%%:*}" | tr '[:upper:]' '[:lower:]')
             case "$_prov_lc" in
                 openai|anthropic|xai|grok|hyperbolic|"hyperbolic api")
-                    emit PASS ai.justifier_model "JUSTIFIER_MODEL=$justifier  (routable via native key or OpenRouter)" ""
+                    emit PASS ai.justifier_model "JUSTIFIER_MODEL=$justifier  (routable via native key or OpenRouter; whether the provider answers for it: $INSTALL_DIR/justifier-check.sh)" ""
                     ;;
                 ollama|open-source)
                     # Ollama is local-only; check the daemon
@@ -1046,7 +1069,7 @@ check_ai_node() {
                         fi
                     else
                         emit FAIL ai.justifier_model "JUSTIFIER_MODEL=$justifier  but Ollama daemon NOT reachable at :11434" \
-                             "Ollama is local-only — start it + pull the model, OR switch to a non-Ollama class via $INSTALL_DIR/update-justifier-model.sh (e.g. OpenAI:gpt-5-nano-2025-08-07)."
+                             "Ollama is local-only — start it + pull the model, OR switch to a non-Ollama class via $INSTALL_DIR/update-justifier-model.sh (it lists the models this release offers)."
                     fi
                     ;;
                 *)

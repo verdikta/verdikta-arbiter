@@ -1,0 +1,19 @@
+{
+  "schema": "verdikta.justifier-models/1",
+  "about": "The justifier models this release's installer offers, in menu order, and the ones known to be retired by their provider. Every offered model is one the pinned @verdikta/common names for a class or a code-review panel (code-runner/test/unit/justifierModels.test.js), so a model common drops fails a test at the bump. The default is the first model one of whose keys the operator gave; with no key, the first Ollama model. Nothing here is checked against a provider: installer/util/justifier-check.sh asks the configured justifier one question.",
+  "models": [
+    { "choice": 1, "provider": "OpenAI", "model": "gpt-6-luna", "anyOf": ["VA_OPENAI_API_KEY", "VA_OPENROUTER_API_KEY"], "label": "a juror of the standard code-review panel; Verdikta's testnet arbiters run it" },
+    { "choice": 2, "provider": "OpenAI", "model": "gpt-5.6-terra", "anyOf": ["VA_OPENAI_API_KEY", "VA_OPENROUTER_API_KEY"], "label": "class 128; Verdikta's mainnet arbiters run it" },
+    { "choice": 3, "provider": "OpenAI", "model": "gpt-5.6-luna", "anyOf": ["VA_OPENAI_API_KEY", "VA_OPENROUTER_API_KEY"], "label": "class 128" },
+    { "choice": 4, "provider": "Anthropic", "model": "claude-sonnet-5", "anyOf": ["VA_ANTHROPIC_API_KEY", "VA_OPENROUTER_API_KEY"], "label": "class 128" },
+    { "choice": 5, "provider": "Anthropic", "model": "claude-haiku-4-5-20251001", "anyOf": ["VA_ANTHROPIC_API_KEY", "VA_OPENROUTER_API_KEY"], "label": "class 128" },
+    { "choice": 6, "provider": "Hyperbolic", "model": "moonshotai/Kimi-K2-Instruct", "anyOf": ["VA_HYPERBOLIC_API_KEY", "VA_OPENROUTER_API_KEY"], "label": "class 130" },
+    { "choice": 7, "provider": "xAI", "model": "grok-4.6", "anyOf": ["VA_XAI_API_KEY", "VA_OPENROUTER_API_KEY"], "label": "class 131" },
+    { "choice": 8, "provider": "Ollama", "model": "gemma4:e4b", "anyOf": [], "ollama": true, "label": "class 129; local, no API key" },
+    { "choice": 9, "provider": "Ollama", "model": "deepseek-r1:8b", "anyOf": [], "ollama": true, "label": "class 129; local, no API key" },
+    { "choice": 10, "provider": "Ollama", "model": "llama3.1:8b", "anyOf": [], "ollama": true, "label": "class 129; local, no API key" }
+  ],
+  "retired": [
+    { "provider": "OpenAI", "model": "gpt-5-nano-2025-08-07", "since": "2026-12", "use": "OpenAI:gpt-6-luna" }
+  ]
+}
