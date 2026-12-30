@@ -58,4 +58,4 @@ Per-class overrides take precedence:
 - `Provider:model-name`
 
 Example:
-- `OpenAI:gpt-5-nano-2025-08-07`
+- `OpenAI:gpt-6-luna` (the models a release offers, and the ones it knows as retired by their provider, are in `installer/util/justifier-models.json`)

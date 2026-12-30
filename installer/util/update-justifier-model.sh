@@ -101,10 +101,12 @@ fi
 AI_NODE_DIR="$INSTALL_DIR/ai-node"
 AI_NODE_ENV="$AI_NODE_DIR/.env.local"
 
-# This release's list of justifier models (installer/util/justifier-models.json), where it is.
+# The list of justifier models (installer/util/justifier-models.json): the copy beside this
+# script first. An upgrade runs the new release's copy of this tool against an install that may
+# still hold an older list, and the older list does not know what was retired since.
 JUSTIFIER_TOOL=""
-for _cand in "$INSTALL_DIR/justifier-models.py" "$INSTALL_DIR/installer/util/justifier-models.py" \
-             "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/justifier-models.py"; do
+for _cand in "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/justifier-models.py" \
+             "$INSTALL_DIR/justifier-models.py" "$INSTALL_DIR/installer/util/justifier-models.py"; do
     if [ -f "$_cand" ] && [ -f "${_cand%.py}.json" ]; then JUSTIFIER_TOOL="$_cand"; break; fi
 done
 
@@ -179,6 +181,16 @@ case "$PROVIDER_LC" in
         exit 1
         ;;
 esac
+# The model name is written into installer/.env (JUSTIFICATION_MODEL_NAME="..."), which install.sh,
+# upgrade-arbiter.sh, register-oracle.sh and the doctor read as shell: inside double quotes a
+# backtick or "$(" is a command, run at the next one of them. So a name is held to the characters
+# model names have (the rule of justifier-models.py, MODEL_NAME) before anything is written.
+# Until 2026-12-30 it was only tested for being empty (review).
+if ! [[ "$MODEL_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$ ]]; then
+    echo -e "${C_RED}ERROR: the model name may hold letters, digits and . _ : / - only, and at most 100 characters.${C_NC}"
+    echo -e "${C_YELLOW}Nothing was changed. Give the name as the provider writes it (e.g. OpenAI:gpt-6-luna).${C_NC}"
+    exit 1
+fi
 echo -e "  provider:  ${C_BOLD}$PROVIDER_RAW${C_NC}  (normalized class: $PROVIDER_CLASS)"
 echo -e "  model:     ${C_BOLD}$MODEL_NAME${C_NC}"
 
@@ -329,11 +341,16 @@ if [ -n "$CHECKOUT_DIR" ] && [ -f "$CHECKOUT_DIR/ai-node/.env.local" ] && [ ! "$
 fi
 
 # set_env_line FILE KEY VALUE: every KEY= line of FILE becomes KEY=VALUE, or one is appended.
-# The value is written as given; the file keeps its mode.
+# The value is written as given. The new text goes to a temporary file in the same folder, which
+# gets the file's mode (and owner, where that is allowed) and is then renamed over it: these files
+# hold the node's keys (installer/.env the deployment wallet's), and a write in place that runs
+# out of disk leaves such a file empty (review 2026-12-30). A file that cannot be replaced is
+# left exactly as it was, and the function says so by its exit code.
 set_env_line() {
     python3 - "$1" "$2" "$3" <<'PY'
-import re, sys
+import os, re, sys, tempfile
 path, key, value = sys.argv[1:4]
+path = os.path.realpath(path)
 with open(path) as f:
     text = f.read()
 line = key + "=" + value
@@ -342,8 +359,25 @@ if pattern.search(text):
     text = pattern.sub(lambda _m: line, text)
 else:
     text = text + ("" if text.endswith("\n") or not text else "\n") + line + "\n"
-with open(path, "w") as f:
-    f.write(text)
+before = os.stat(path)
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix="." + os.path.basename(path) + ".")
+try:
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(tmp, before.st_mode & 0o7777)
+    try:
+        os.chown(tmp, before.st_uid, before.st_gid)
+    except OSError:
+        pass
+    os.replace(tmp, path)
+except BaseException:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    raise
 PY
 }
 
@@ -364,21 +398,19 @@ fi
 
 if [ ! -f "$AI_NODE_ENV" ]; then
     echo -e "${C_YELLOW}  $AI_NODE_ENV does not exist; creating it.${C_NC}"
-    touch "$AI_NODE_ENV"
+    # The file the AI Node's provider keys go into: private from its first byte.
+    ( umask 077; : > "$AI_NODE_ENV" )
 fi
-cp "$AI_NODE_ENV" "${AI_NODE_ENV}.bak.$(date +%Y%m%d-%H%M%S)"
+( umask 077; cp -p "$AI_NODE_ENV" "${AI_NODE_ENV}.bak.$(date +%Y%m%d-%H%M%S)" )
 
-if grep -q '^JUSTIFIER_MODEL=' "$AI_NODE_ENV"; then
-    python3 -c '
-import sys, re
-path, val = sys.argv[1], sys.argv[2]
-with open(path) as f: s = f.read()
-s = re.sub(r"^JUSTIFIER_MODEL=.*$", "JUSTIFIER_MODEL=" + val, s, count=1, flags=re.MULTILINE)
-with open(path, "w") as f: f.write(s)
-' "$AI_NODE_ENV" "$MODEL"
+_had_line=0; grep -q '^JUSTIFIER_MODEL=' "$AI_NODE_ENV" && _had_line=1
+if ! set_env_line "$AI_NODE_ENV" JUSTIFIER_MODEL "$MODEL"; then
+    echo -e "${C_RED}ERROR: could not write $AI_NODE_ENV (its folder's permissions, or no space left). The file is as it was, and nothing else was changed.${C_NC}" >&2
+    exit 1
+fi
+if [ "$_had_line" = 1 ]; then
     echo -e "${C_GREEN}  ✓ JUSTIFIER_MODEL updated in $AI_NODE_ENV${C_NC}"
 else
-    printf '\nJUSTIFIER_MODEL=%s\n' "$MODEL" >> "$AI_NODE_ENV"
     echo -e "${C_GREEN}  ✓ JUSTIFIER_MODEL appended to $AI_NODE_ENV${C_NC}"
 fi
 

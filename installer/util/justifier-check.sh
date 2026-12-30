@@ -16,6 +16,10 @@
 #
 #   justifier-check.sh [--install-dir DIR] [--json] [--timeout SECONDS]
 #
+# Without --install-dir it judges the install this copy lies in, else the one at
+# /root/verdikta-arbiter-node or ~/verdikta-arbiter-node. Run from a checkout it never judges the
+# checkout's own ai-node/.env.local, which is not what the node runs.
+#
 #   JUSTIFIER PASS     the provider answered for the model
 #   JUSTIFIER FAIL     it did not: the model is not served, the key is refused, quota, an error
 #   JUSTIFIER UNKNOWN  it could not be asked: no AI Node, no service token, no model set
@@ -41,15 +45,18 @@ while [ $# -gt 0 ]; do
 done
 case "$TIMEOUT" in ''|*[!0-9]*) echo "--timeout needs a number of seconds" >&2; exit 64 ;; esac
 
+# Which node? The one this copy is installed in, else the install at its usual place. Never a
+# checkout: a checkout has an ai-node folder and an .env.local of its own (what the node's were on
+# the day of the install), and until 2026-12-30 this script, run from one, walked up to it first
+# and judged that file: it could say PASS for a model the node does not run (review). An install's
+# root is told from a checkout's by the management scripts that lie in it.
 SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
+is_install_root() { [ -d "$1/ai-node" ] && [ -f "$1/start-arbiter.sh" ]; }
 if [ -z "$INSTALL_DIR" ]; then
-    d="$SELF_DIR"
-    while [ "$d" != "/" ]; do
-        if [ -d "$d/ai-node" ]; then INSTALL_DIR="$d"; break; fi
-        d="$(dirname "$d")"
+    for _cand in "$SELF_DIR" "/root/verdikta-arbiter-node" "$HOME/verdikta-arbiter-node"; do
+        if is_install_root "$_cand" 2>/dev/null; then INSTALL_DIR="$_cand"; break; fi
     done
 fi
-[ -z "$INSTALL_DIR" ] && [ -d "$HOME/verdikta-arbiter-node/ai-node" ] && INSTALL_DIR="$HOME/verdikta-arbiter-node"
 
 VERDICT=""; REASON=""; MODEL=""; HTTP=""; SECONDS_TAKEN=""
 finish() { # finish VERDICT REASON
@@ -75,9 +82,11 @@ PY
 
 command -v python3 >/dev/null 2>&1 || { echo "JUSTIFIER UNKNOWN  python3 is not installed"; exit 2; }
 command -v curl >/dev/null 2>&1 || finish UNKNOWN "curl is not installed"
-[ -n "$INSTALL_DIR" ] && [ -d "$INSTALL_DIR/ai-node" ] || finish UNKNOWN "no arbiter installation found (try --install-dir)"
+[ -n "$INSTALL_DIR" ] && [ -d "$INSTALL_DIR/ai-node" ] || finish UNKNOWN "no arbiter installation found: run the copy in the install directory, or name the directory with --install-dir"
 ENV_FILE="$INSTALL_DIR/ai-node/.env.local"
 [ -f "$ENV_FILE" ] || finish UNKNOWN "ai-node/.env.local is not there"
+# Said beside the verdict (not in the JSON line): whose setting this is.
+[ "$JSON" = 1 ] || echo "Judging the justifier of the node in $INSTALL_DIR" >&2
 
 # One value of a KEY=value file: the last line for the key, quotes off. Printed to the caller only.
 env_value() {

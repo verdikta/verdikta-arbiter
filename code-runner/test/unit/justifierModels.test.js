@@ -53,7 +53,7 @@ test('no model this release calls retired is one common still names', () => {
   }
 });
 
-test('a code-class node can reach the default: it is a juror of a code class or a model of the default text class', () => {
+test('the default (the first entry) is a juror of a code class, so a code-class node has a key that serves it', () => {
   // The first entry is what an operator with an OpenAI or an OpenRouter key gets without asking.
   const first = LISTING.models[0];
   const code = Object.values(common.codeReview.CODE_CLASSES).some((cls) =>
