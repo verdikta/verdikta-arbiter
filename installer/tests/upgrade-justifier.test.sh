@@ -11,7 +11,8 @@
 #   - where an interactive run did reach the lines, they wrote one of the four places the
 #     installer keeps the choice in.
 # The test that existed ran those lines by themselves, cut out of the script with awk. They
-# passed. This one runs the script, so that what it proves is that an upgrade reaches them.
+# passed. This one runs the script, so that what it proves is that an upgrade reaches them:
+# unattended (the case that was broken), and with the answers typed.
 #
 # The stand-ins: `node` (answers the operator-contract question, as a node with a current
 # contract would), the tools that look for a running arbiter (nothing runs here), and a local
@@ -182,7 +183,39 @@ has "an offered justifier: the current model is named" "$out" "Current JUSTIFIER
 is "an offered justifier: nothing was changed" "$(four fine)" "$first|$first|$first|$first"
 
 ############################################
-# 5. The script itself
+# 5. An interactive upgrade: the question is asked when the model is retired, and only then
+############################################
+# The answers are typed, here on standard input, in the order the upgrade asks: the key review
+# (no), the justifier (yes, and the model), the RPC lists (no), proceed (no).
+interactive() { # interactive NAME ANSWERS
+    local h="$T/$1/home"
+    ( cd "$h/verdikta-arbiter" && printf "$2" | env -i HOME="$h" PATH="$CLEAN" TERM=dumb TRACE="$T/$1/trace" \
+        bash installer/bin/upgrade-arbiter.sh --target-dir "$h/verdikta-arbiter-node" 2>&1 )
+}
+tree typed "$RETIRED"
+out=$(interactive typed "n\ny\n$first\nn\nn\n"); rc=$?
+is "interactive: the run ends where the answers say" "$rc" "0"
+has "interactive: the key review was answered no" "$out" "Skipping API key configuration"
+has "interactive: the retired justifier is said" "$out" "JUSTIFIER MODEL RETIRED: $RETIRED"
+has "interactive: the model was set" "$out" "JUSTIFIER_MODEL set to: $first"
+is "interactive: all four places name the new model" "$(four typed)" "$first|$first|$first|$first"
+has "interactive: it got to the last question" "$out" "Upgrade cancelled by user"
+hasnt "interactive: the ERR trap did not fire" "$out" "Upgrade failed"
+# No to the question: the node keeps its model, and the upgrade says once more what that means.
+tree typedno "$RETIRED"
+out=$(interactive typedno "n\nn\nn\nn\n"); rc=$?
+is "interactive, answered no: the run ends well" "$rc" "0"
+is "interactive, answered no: nothing was changed" "$(four typedno)" "$RETIRED|$RETIRED|$RETIRED|$RETIRED"
+is "interactive, answered no: said where found and where the run ends" "$(printf '%s\n' "$out" | grep -c "JUSTIFIER MODEL RETIRED: $RETIRED")" "2"
+# A node whose model is offered is not asked at all (one question fewer: review, RPC, proceed).
+tree typedfine "$first"
+out=$(interactive typedfine "n\nn\nn\n"); rc=$?
+is "interactive, an offered model: the run ends well" "$rc" "0"
+hasnt "interactive, an offered model: the question is not asked" "$out" "Update JUSTIFIER_MODEL now"
+has "interactive, an offered model: it got to the last question" "$out" "Upgrade cancelled by user"
+
+############################################
+# 6. The script itself
 ############################################
 UP="$ROOT/bin/upgrade-arbiter.sh"
 # The justifier lines are outside the key review: the review's own "if" has closed before them.
