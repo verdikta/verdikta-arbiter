@@ -217,6 +217,13 @@ has "fresh server: the AI Node's build is checked after the copy" "$trace" "buil
 hasnt "fresh server: no command is looked up under a name that starts with !" "$out" "No such file or directory"
 hasnt "fresh server: a build that is current gets no warning" "$out" "AI Node production build failed"
 
+# 1a. A full install over what an earlier one left takes the checkout's env files, which its own
+#     steps 2 to 4 have just written: only a resume keeps the install's (case 4).
+echo 'JUSTIFIER_MODEL=left-by-an-earlier-install' > "$T/fresh/install/ai-node/.env.local"
+run fresh >/dev/null 2>&1
+is "a full install replaces an older install's AI Node settings" "$(grep '^JUSTIFIER_MODEL=' "$T/fresh/install/ai-node/.env.local")" "JUSTIFIER_MODEL=as-installed"
+[ -z "$(find "$T/fresh/install" -name '*.live')" ] && ok || bad "a full install left a .live copy"
+
 # 1b. The same, and that build fails: the install says so and goes on (start.sh retries it).
 tree buildfail; step2 buildfail nvm
 out=$(BUILD_RC=1 run buildfail); rc=$?
