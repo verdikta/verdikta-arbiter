@@ -266,7 +266,10 @@ install_docker() {
                 # Install prerequisites. bzip2 is not Docker's: the code-review sandbox unpacks
                 # gVisor with it, a minimal server image has none, and code-review-sandbox.sh
                 # installs no package (apt can restart Docker). Here no Docker exists yet.
+                # acl (setfacl) is not Docker's either: the Chainlink step makes its two
+                # credential files private to the operator and the container with it.
                 sudo apt-get install -y \
+                    acl \
                     apt-transport-https \
                     bzip2 \
                     ca-certificates \

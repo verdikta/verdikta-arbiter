@@ -233,7 +233,11 @@ Keystore = '$KEYSTORE_PASSWORD'
 [Database]
 URL = 'postgresql://postgres:$POSTGRES_PASSWORD@cl-postgres:5432/postgres?sslmode=disable'
 EOL
-# the keystore and database passwords: the operator and the container (uid 14933), nobody else
+# the keystore and database passwords: the operator and the container (uid 14933), nobody else.
+# That takes setfacl, which a minimal server image does not have: it is added here, once, for
+# this file and for .api below (lib/private-files.sh, ensure_setfacl). Without it the two files
+# stay 0644 as before, and the note at the end of this step and the doctor say so.
+ensure_setfacl || echo -e "${YELLOW}setfacl is not installed and could not be added: the two credential files stay readable by every user of this host.${NC}"
 container_private_file "$CHAINLINK_DIR/secrets.toml" || true
 
 echo -e "${GREEN}Chainlink Node configuration files created.${NC}"

@@ -679,8 +679,13 @@ if [ -d "$AI_NODE_SRC_DIR" ]; then
 
     # The production build made in phase 3 came along with the copy. Rebuild
     # only if the @verdikta/common update above changed what it was built from.
+    # Until 2026-12-30 this read `if !"$INSTALL_DIR/…/build.sh"`, with no space after the `!`:
+    # bash looked for a command of that name, printed "No such file or directory", and neither
+    # the rebuild nor the warning below ever ran. The stale build was not served (start.sh runs
+    # the same `build.sh --if-needed` before it serves anything), but the rebuild then happened
+    # inside the first start, and a build that failed was found there and not said here.
     if [ -x "$INSTALL_DIR/ai-node/build.sh" ]; then
-        if !"$INSTALL_DIR/ai-node/build.sh" --if-needed; then
+        if ! "$INSTALL_DIR/ai-node/build.sh" --if-needed; then
             echo -e "${YELLOW}Warning: AI Node production build failed in $INSTALL_DIR/ai-node.${NC}"
             echo -e "${YELLOW}start.sh will retry it, and serve 'next dev' until a build succeeds.${NC}"
         fi
