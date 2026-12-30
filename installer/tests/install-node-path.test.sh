@@ -147,6 +147,14 @@ E
     : > "$r/installer/util/update-verdikta-common.js"
     : > "$r/installer/util/configure-service-auth.cjs"
     : > "$r/installer/util/common-pin.js"
+    # The AI Node's build script, as the copy into the install carries it: it writes down that it
+    # was asked, and fails when the case says so (BUILD_RC).
+    cat > "$r/ai-node/build.sh" <<'E'
+#!/bin/bash
+echo "build-call $* node=$(node --version 2>&1)" >> "$TRACE"
+exit "${BUILD_RC:-0}"
+E
+    chmod +x "$r/ai-node/build.sh"
 }
 # step2 NAME HOW: setup-environment.sh as a fresh server's ("nvm"), or one that installs nothing ("none").
 step2() {
@@ -176,7 +184,7 @@ E
 run() {
     local name="$1"; shift
     : > "$T/$name/trace"
-    ( cd "$T/$name/repo" && env -i HOME="$T/$name/home" PATH="$CLEAN" TRACE="$T/$name/trace" TERM=dumb \
+    ( cd "$T/$name/repo" && env -i HOME="$T/$name/home" PATH="$CLEAN" TRACE="$T/$name/trace" TERM=dumb BUILD_RC="${BUILD_RC:-0}" \
         VERDIKTA_UNATTENDED=1 VA_CONTINUE_ON_RPC_FAILURE=y VA_INSTALL_BOOT_SERVICE=n VA_INSTALL_FIREWALL=n \
         VA_INSTALL_CRON=n VA_LOG_LEVEL=3 VA_FUND_KEYS=n VA_INSTALL_CODE_REVIEW_SANDBOX=n VA_START_SERVICES=n \
         bash installer/bin/install.sh --unattended "$@" 2>&1 )
@@ -200,6 +208,18 @@ has "fresh server: the common pins were compared" "$trace" "node-call .*common-p
 hasnt "fresh server: nothing was not found" "$out" "command not found"
 hasnt "fresh server: no update was skipped quietly" "$out" "Could not update @verdikta/common"
 has "fresh server: the install reached its end" "$out" "Installation Complete"
+# The rebuild after the common update is asked for, in the install's copy, with Node.js. Until
+# 2026-12-30 the line had no space after its `!` and ran a command named "!/…/build.sh".
+has "fresh server: the AI Node's build is checked after the copy" "$trace" "build-call --if-needed node=v20.18.1"
+hasnt "fresh server: no command is looked up under a name that starts with !" "$out" "No such file or directory"
+hasnt "fresh server: a build that is current gets no warning" "$out" "AI Node production build failed"
+
+# 1b. The same, and that build fails: the install says so and goes on (start.sh retries it).
+tree buildfail; step2 buildfail nvm
+out=$(BUILD_RC=1 run buildfail); rc=$?
+is "a failed rebuild does not end the install" "$rc" "0"
+has "a failed rebuild is said" "$out" "Warning: AI Node production build failed in $T/buildfail/install/ai-node"
+has "a failed rebuild: what happens next is said" "$out" "start.sh will retry it"
 
 # 2. The same server and steps, install.sh as it was: without the two loader calls. This is the
 #    failure of 2026-12-29, and the reason case 1 means something.
@@ -264,6 +284,10 @@ hasnt "configure-node.sh, nvm in HOME: nothing was not found" "$out" "command no
 for f in "$ROOT/bin/install.sh" "$ROOT/bin/configure-node.sh"; do
     if grep -q 'lib/node-env.sh' "$f" && grep -q 'require_node_env' "$f"; then ok; else bad "${f##*/} does not load Node.js through lib/node-env.sh"; fi
 done
+
+# No shell script writes `!` against the command it negates: `if !"$x"` runs a command named "!…".
+glued=$(grep -rnE --include='*.sh' '(^|[;&|(]|\bthen|\bdo|\bif|\belif|\bwhile|\buntil)[[:space:]]+!["$./~]' "$ROOT/bin" "$ROOT/util" "$ROOT/lib" "$ROOT/../ai-node" "$ROOT/../external-adapter" "$ROOT/../code-runner" --exclude-dir=node_modules --exclude-dir=.next 2>/dev/null | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)
+[ -z "$glued" ] && ok || bad "a '!' is written against its command: $glued"
 
 echo "pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]
