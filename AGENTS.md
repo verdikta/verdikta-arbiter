@@ -910,7 +910,12 @@ key raises a watchdog alert").
   text. An answer with `://` in it is written `(provided, N chars)`, a question's addresses
   `(address hidden)`, and an endpoint a script lists is named by its host in an unattended
   run. A new place that prints an endpoint goes through `log_url`. `prompts-lib.test.sh`
-  (which ended with an `echo` until then, so a failed case never failed the run).
+  (which ended with an `echo` until then, so a failed case never failed the run). **The rule is
+  where the lines go, not how the questions are answered**: an interactive run whose output is
+  piped ("install.sh 2>&1 | tee log") writes a log too. An address is shown whole only when the
+  script's own standard output and standard error are both a terminal (`shows_addresses`, read
+  when the library is sourced: inside `$(...)` the output never is one); the questions' own text
+  goes through `_va_prompt`.
 - **The justifier models a release offers are data: `installer/util/justifier-models.json`.**
   The install's menu was ten `echo` lines, and its first, the default of every unattended
   install, was `gpt-5-nano-2025-08-07`, which OpenAI retired in December 2026: a node
@@ -934,7 +939,22 @@ key raises a watchdog alert").
   install's `.env.local`), but `install.sh --resume-registration` copied the checkout's
   components over the install, env files included: a resume now keeps the install's own
   `ai-node/.env.local` and `external-adapter/.env` (`keep_live_env`), because they are the
-  node's live settings and the checkout's are what they were on the day of the install.
+  node's live settings and the checkout's are what they were on the day of the install. The
+  resume copies every entry of the component but that file (`copy_component`): the file is never
+  moved, so a copy that fails leaves the node's settings in place. **A model name is written into
+  files the installer reads as shell** (`JUSTIFICATION_MODEL_NAME="..."` in `installer/.env`), so
+  the tool holds it to the characters model names have before it writes anything, and every write
+  goes to a temporary file in the same folder and is renamed over the target: these files hold
+  the node's keys, and a write in place on a full disk empties them. **Every upgrade says when the
+  node's model is a retired one**, on its last lines too, whatever its questions are answered
+  with; until 2026-12-30 those lines stood inside the API-key review, which an unattended upgrade
+  never enters, and the test ran them cut out of the script. `VA_UPGRADE_UPDATE_JUSTIFIER=y` with
+  `VA_JUSTIFIER_MODEL` changes the model through the tool, before anything is stopped.
+  `upgrade-justifier.test.sh` runs the real `upgrade-arbiter.sh` from its first line: a test of
+  the upgrade that cuts lines out of it proves nothing about what an upgrade reaches.
+  `justifier-check.sh` judges the install it lies in, or the one at its usual place, never a
+  checkout's own `ai-node/.env.local`. A choice NUMBER is a position in one release's list:
+  `validate-answers.sh` prints what it stands for, and the docs say to write the name.
   **None of this calls a provider.** `justifier-check.sh` does: one short question to the
   configured justifier through the running AI Node (`POST /api/generate`), PASS / FAIL /
   UNKNOWN, the reason in its own words and never the provider's. It spends a few tokens, so it

@@ -82,7 +82,8 @@ The keys that matter most:
 | `VA_INSTALL_DIR` | Installation directory | `~/verdikta-arbiter-node` |
 | `VA_OPENAI_API_KEY`, `VA_ANTHROPIC_API_KEY`, `VA_HYPERBOLIC_API_KEY`, `VA_XAI_API_KEY`, `VA_OPENROUTER_API_KEY` | Provider keys (blank = skip) | blank |
 | `VA_PINATA_JWT` | Pinata JWT for IPFS uploads | blank |
-| `VA_JUSTIFICATION_MODEL` | A choice number of this release's list, or `Provider:model` (for example `OpenAI:gpt-6-luna`). The list is `installer/util/justifier-models.json`: `python3 installer/util/justifier-models.py menu` prints it. A model the list knows as retired by its provider is refused before anything is installed | the first listed model one of your keys serves |
+| `VA_JUSTIFICATION_MODEL` | `Provider:model` (for example `OpenAI:gpt-6-luna`), or a choice number of this release's list. **Write the name**: a number is a position in this release's list, and the list changes between releases (in December 2026 the numbers 1 to 5, 7 and 8 came to mean other models; an Ollama model a number now stands for is not pulled on a host prepared for the old one). The answer check prints what a number stands for. The list is `installer/util/justifier-models.json`: `python3 installer/util/justifier-models.py menu` prints it. A model the list knows as retired by its provider is refused before anything is installed, with the model to name in its place | the first listed model one of your keys serves |
+| `VA_UPGRADE_UPDATE_JUSTIFIER`, `VA_JUSTIFIER_MODEL` | (upgrade) `y` and `Provider:model`: the upgrade changes the node's justifier through `update-justifier-model.sh`, which writes every copy of the choice, before anything is stopped; the upgrade's restart applies it. A model that cannot be set (no key serves it, Ollama is not running) ends the run there with `JUSTIFIER UPDATE FAILED`, exit 1, nothing changed. A retired model named here is refused by the answer check (exit 65) with the model to name in its place. Every upgrade, whatever its answers, says `JUSTIFIER MODEL RETIRED` when the node's model is one its provider retired, and repeats it on its last lines | `n` |
 | `VA_ARBITER_COUNT` | Jobs to create (1-10) | `1` |
 | `VA_REGISTER_ORACLE` / `VA_AGGREGATOR_ADDRESS` / `VA_CLASS_IDS` | Dispatcher registration | `n` / — / `128` |
 | `VA_INSTALL_CRON`, `VA_STATUS_PAGE_REPORTING` | Watchdog cron + status-page reporting | `y` / `y` |
@@ -144,7 +145,21 @@ the services run:
 It sends one short question through the running AI Node (a few tokens of your
 provider credit) and says in its own words why a call failed; the provider's
 message stays in the AI Node's log. Run it before you register a node, and
-after a change of the model or of a provider key.
+after a change of the model or of a provider key. It judges the node it is
+installed in (or the install at `~/verdikta-arbiter-node`), never a checkout's
+own `ai-node/.env.local`; `--install-dir` names another.
+
+To change the model of a node that runs:
+
+```bash
+~/verdikta-arbiter-node/update-justifier-model.sh --model "OpenAI:gpt-6-luna"
+```
+
+The tool refuses a retired model and a name that is not a model name, writes
+the four places the installer keeps the choice in (each through a temporary
+file and a rename, so a full disk cannot leave one of them empty), and
+restarts the AI Node. An upgrade says so when the node's model is a retired
+one and changes it only on your answer (`VA_UPGRADE_UPDATE_JUSTIFIER`, above).
 
 ## If an install stops part way
 
@@ -177,6 +192,15 @@ run the install again.
 
 These steps were run once, in a container (2026-12-29): an install that had ended at step 8 with
 `node: command not found` was finished this way on its first operator contract.
+
+They are for an install that never finished. On a node that already runs, `--resume-registration`
+keeps the node's own `ai-node/.env.local` and `external-adapter/.env` (its live settings; the
+checkout's are what they were on the day of the install), and `configure-node.sh` run by hand from
+the checkout makes jobs that send the CHECKOUT's adapter token. Where the node's token is another
+one (a node whose tokens an upgrade created has it in the install only), the adapter refuses those
+jobs. The resume says so when the two differ; `node ~/verdikta-arbiter-node/job-template.cjs check
+--install-dir ~/verdikta-arbiter-node`, and `apply` where it reports a stale job, gives the live
+jobs the adapter's own token under their own ids.
 
 ## Running over SSH
 
