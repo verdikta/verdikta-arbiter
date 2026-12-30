@@ -396,9 +396,17 @@ check_chainlink_template() {
 # migration. Only fixed text and a count are printed: a job's tasks hold the credential.
 check_job_template() {
     local tool="$INSTALL_DIR/job-template.cjs" out rc=0 n
-    if [ ! -f "$tool" ] || ! command -v node >/dev/null 2>&1; then
-        emit INFO job.template "job-template.cjs not installed, or node is not on PATH" \
+    if [ ! -f "$tool" ]; then
+        emit INFO job.template "job-template.cjs not installed" \
              "Upgrade the arbiter to get it (installer/bin/upgrade-arbiter.sh)."
+        return
+    fi
+    # No Node.js is not "nothing to check": two checks did not run, and the finding says which.
+    # Until 2026-12-30 this was an INFO that also covered the missing tool, so a doctor run from a
+    # plain ssh shell (no nvm loaded) showed two checks fewer than one run where nvm was, in silence.
+    if ! node --version >/dev/null 2>&1; then
+        emit WARN job.template "not checked: Node.js is not available in this shell, so job.template and op.request_authorization did not run" \
+             "Load Node.js and run the doctor again (with nvm: . ~/.nvm/nvm.sh)."
         return
     fi
     out=$(node "$tool" check --install-dir "$INSTALL_DIR" 2>&1) || rc=$?
@@ -1399,13 +1407,10 @@ check_code_review() {
         emit INFO sandbox.skipped "code-review-check.js is not installed (upgrade-arbiter.sh deploys it)" ""
         return 0
     fi
-    if ! command -v node >/dev/null 2>&1 && [ -s "$HOME/.nvm/nvm.sh" ]; then
-        # shellcheck disable=SC1091
-        . "$HOME/.nvm/nvm.sh" >/dev/null 2>&1
-        nvm use 20.18.1 >/dev/null 2>&1
-    fi
-    if ! command -v node >/dev/null 2>&1; then
-        emit WARN sandbox.skipped "node is not on PATH: the code-review checks did not run" "Run the doctor where Node.js is loaded"
+    # Node.js was loaded once, before the first check (load_doctor_node).
+    if ! node --version >/dev/null 2>&1; then
+        emit WARN sandbox.skipped "not checked: Node.js is not available in this shell, so svc.code_runner, sandbox.runsc, sandbox.disk, sandbox.conformance, sandbox.trust, sandbox.registry and ai.code_jurors did not run" \
+             "Load Node.js and run the doctor again (with nvm: . ~/.nvm/nvm.sh)."
         return 0
     fi
     out=$(node "$helper" doctor --install-dir "$INSTALL_DIR" 2>/dev/null)
@@ -1644,6 +1649,34 @@ print_summary() {
 FINDINGS_FILE=$(mktemp)
 
 discover_config
+
+# Node.js for the checks that need it: job.template and op.request_authorization
+# (job-template.cjs), and the code-review sandbox and juror checks (code-review-check.js). nvm
+# puts it on PATH only in a shell that loads it, and a plain ssh session, cron and a boot unit do
+# not. Until 2026-12-30 the doctor loaded it late, before the code-review checks only, so the
+# job-template check before them found none: the same node showed 48 checks in one shell and 50
+# in another, and nothing said why. Loaded here, once, for every check (installer/lib/node-env.sh;
+# an install from before that library gets what the code-review check always did). A check that
+# still has no Node.js says which checks did not run.
+load_doctor_node() {
+    local lib="$INSTALL_DIR/installer/lib/node-env.sh"
+    if [ -f "$lib" ]; then
+        # shellcheck disable=SC1090
+        . "$lib"
+        load_node_env
+        return
+    fi
+    if ! node --version >/dev/null 2>&1 && [ -s "$HOME/.nvm/nvm.sh" ]; then
+        # nvm.sh is written for neither set -e nor set -u; the doctor runs with -u by now.
+        set +u
+        # shellcheck disable=SC1091
+        . "$HOME/.nvm/nvm.sh" >/dev/null 2>&1
+        nvm use 20.18.1 >/dev/null 2>&1 || nvm use default >/dev/null 2>&1
+        set -u
+    fi
+    node --version >/dev/null 2>&1 || return 1
+}
+load_doctor_node || true
 
 # Print run banner (skip when --quiet/--json keeps stdout sparse)
 if [ "$OUTPUT" = "human" ]; then
