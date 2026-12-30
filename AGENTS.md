@@ -1029,6 +1029,12 @@ key raises a watchdog alert").
   `container_private_file` for `secrets.toml` and `.api`, which the container must
   read: 0600 plus one ACL entry for uid 14933, or 0644 as before where no ACL can be
   set (no `setfacl`, or a Docker that remaps uids). Never 0600 without the entry.
+  A provider's minimal Ubuntu image has no `acl` package: the first node installed
+  from one ended with both files 0644 and two doctor warnings on a fresh install
+  (2026-12-29). The install's Chainlink step now adds it first (`ensure_setfacl`:
+  root or sudo without a password, apt told to ask nothing, never fatal), and
+  Docker's prerequisites carry it. An upgrade installs no package: there the
+  doctor's hint names `apt-get install acl` and `private-files.sh apply`.
   `configure-service-auth.cjs configure` also makes the `.bak*` copies of the env
   files and `installer/.env`, `.api_keys`, `.postgres`, `.chainlink` and
   `chainlink-node/info.txt` 0600 on every install and upgrade.
@@ -1112,7 +1118,15 @@ key raises a watchdog alert").
   steps 1 to 8 and leaves out the key funding and the sandbox. An install that failed at step 8
   is finished on its first contract by running `configure-node.sh` by hand and then
   `--resume-registration` (`installer/docs/installation/unattended.md`, "If an install stops
-  part way"; done once in that container).
+  part way"; done once in that container). **The doctor loads Node.js itself, before its first
+  check** (`load_doctor_node`): it used to load it before the code-review checks only, so
+  `job.template` and `op.request_authorization` were dropped with an INFO in a shell without
+  nvm, and the same node showed 48 checks from a plain ssh session and 50 from a shell with nvm
+  (2026-12-29). A check that has no Node.js is a WARN that names every check that did not run.
+  **`if ! cmd`, never `if !cmd`.** `install.sh` had `if !"$INSTALL_DIR/ai-node/build.sh"
+  --if-needed`: bash ran a command named `!/…/build.sh`, and neither the rebuild after the
+  common update nor its warning ever ran (no stale build was served: `start.sh` runs the same
+  check). `install-node-path.test.sh` searches every shell script for the pattern.
 - **An unattended run's log holds no address** (`_va_public`, `log_url` in
   `installer/lib/prompts.sh`). `prompt_value` echoed its answer whole, so the two RPC lists of
   an install were in the job log with the provider's key (2026-12-29); the upgrade's and
@@ -1136,6 +1150,15 @@ key raises a watchdog alert").
   pinned `@verdikta/common` names for a class or a code class, so a model common drops fails
   a test at the bump: refresh the file then, and move what a provider retired to `retired`.
   No script writes a model name of its own (`justifier-models.test.sh` greps for one).
+  **The choice is kept in four files, and a tool that changes it writes all four**: the
+  install's `ai-node/.env.local` (the one the AI Node reads), `installer/.env` in the install
+  and in the checkout (`JUSTIFICATION_MODEL_PROVIDER` / `_NAME`, which `install-ai-node.sh`
+  applies), and the checkout's `ai-node/.env.local`. `update-justifier-model.sh` wrote the
+  first only until 2026-12-30. An upgrade never brought an old model back (it keeps the
+  install's `.env.local`), but `install.sh --resume-registration` copied the checkout's
+  components over the install, env files included: a resume now keeps the install's own
+  `ai-node/.env.local` and `external-adapter/.env` (`keep_live_env`), because they are the
+  node's live settings and the checkout's are what they were on the day of the install.
   **None of this calls a provider.** `justifier-check.sh` does: one short question to the
   configured justifier through the running AI Node (`POST /api/generate`), PASS / FAIL /
   UNKNOWN, the reason in its own words and never the provider's. It spends a few tokens, so it
