@@ -87,11 +87,35 @@ out=$(bash -c "export VERDIKTA_UNATTENDED=1; source $LIB; log_url 'https://rpc.e
 out=$(bash -c "source $LIB; log_url 'https://rpc.example.test/v3/$STANDIN'"); [ "$out" = "https://rpc.example.test/..." ] && pass=$((pass+1)) || { fail=$((fail+1)); echo "FAIL: log_url in a piped interactive run shows the address whole"; }
 out=$(bash -c "source $LIB; _va_prompt 'Enter HTTP URLs [$HTTP_LIST]: '"); echo "$out" | grep -q "$STANDIN" && { fail=$((fail+1)); echo "FAIL: a piped interactive run's question shows its addresses"; } || pass=$((pass+1))
 echo "$out" | grep -q 'Enter HTTP URLs \[(address hidden)' && pass=$((pass+1)) || { fail=$((fail+1)); echo "FAIL: the question lost more than its addresses: [$(echo "$out" | sed "s/$STANDIN/KEY/g")]"; }
-# The three kinds of question go through it: what a piped run shows of each holds no address.
-for q in "ask_yes_no 'Keep [$HTTP_LIST]?' y" "prompt_value 'Enter [$HTTP_LIST]: ' V" "prompt_secret 'Key for [$HTTP_LIST]: ' V"; do
-    err=$(printf 'y\n' | bash -c "source $LIB; $q" 2>&1)
-    echo "$err" | grep -q "$STANDIN" && { fail=$((fail+1)); echo "FAIL: a piped interactive question leaked an address: ${q%% *}"; } || pass=$((pass+1))
-done
+# The three kinds of question go through it. bash shows a question (read -p) only when the
+# answers come from a terminal, so this is the real case: the keyboard is a terminal and the
+# output is piped. (With the answers piped too, nothing is shown at all, and a first version of
+# this test passed with the masking taken out.)
+typed() { # typed COMMAND: run it with a pseudo-terminal as standard input, output through a pipe
+    python3 - "$LIB" "$1" <<'PY'
+import os, pty, subprocess, sys
+lib, command = sys.argv[1], sys.argv[2]
+master, slave = pty.openpty()
+proc = subprocess.Popen(["bash", "-c", "source %s; %s" % (lib, command)], stdin=slave,
+                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, close_fds=True)
+os.close(slave)
+os.write(master, b"y\n")
+try:
+    out, _ = proc.communicate(timeout=20)
+except subprocess.TimeoutExpired:
+    proc.kill(); out, _ = proc.communicate()
+os.close(master)
+sys.stdout.write(out.decode("utf-8", "replace"))
+PY
+}
+if python3 -c 'import pty' 2>/dev/null; then
+    for q in "ask_yes_no 'Keep [$HTTP_LIST]?' y" "prompt_value 'Enter [$HTTP_LIST]: ' V" "prompt_secret 'Key for [$HTTP_LIST]: ' V"; do
+        err=$(typed "$q")
+        echo "$err" | grep -q "$STANDIN" && { fail=$((fail+1)); echo "FAIL: a piped interactive question leaked an address: ${q%% *}"; } || pass=$((pass+1))
+        # ... and the question itself was shown: this case looks at something.
+        echo "$err" | grep -q '(address hidden)' && pass=$((pass+1)) || { fail=$((fail+1)); echo "FAIL: the question was not shown, so nothing was checked: ${q%% *}: [$(echo "$err" | sed "s/$STANDIN/KEY/g" | tr -d '\r')]"; }
+    done
+fi
 # At a terminal the operator sees the address they typed, and the question as it is.
 out=$(bash -c "source $LIB; _VA_OUTPUT_IS_TERMINAL=1; log_url 'https://rpc.example.test/v3/$STANDIN'"); [ "$out" = "https://rpc.example.test/v3/$STANDIN" ] && pass=$((pass+1)) || { fail=$((fail+1)); echo "FAIL: log_url at a terminal changed what the operator sees"; }
 out=$(bash -c "source $LIB; _VA_OUTPUT_IS_TERMINAL=1; _va_prompt 'Enter [$HTTP_LIST]: '"); [ "$out" = "Enter [$HTTP_LIST]: " ] && pass=$((pass+1)) || { fail=$((fail+1)); echo "FAIL: a question at a terminal changed"; }
