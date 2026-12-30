@@ -81,7 +81,58 @@ wss://other.example.test:8546/...
 https://plain.example.test
 (address hidden)" ] && pass=$((pass+1)) || { fail=$((fail+1)); echo "FAIL: public_url: [$(echo "$out" | sed "s/$STANDIN/KEY/g")]"; }
 out=$(bash -c "export VERDIKTA_UNATTENDED=1; source $LIB; log_url 'https://rpc.example.test/v3/$STANDIN'"); [ "$out" = "https://rpc.example.test/..." ] && pass=$((pass+1)) || { fail=$((fail+1)); echo "FAIL: log_url unattended"; }
-out=$(bash -c "source $LIB; log_url 'https://rpc.example.test/v3/$STANDIN'"); [ "$out" = "https://rpc.example.test/v3/$STANDIN" ] && pass=$((pass+1)) || { fail=$((fail+1)); echo "FAIL: log_url at a terminal changed what the operator sees"; }
+# The rule is where the lines go, not how the questions are answered (review 2026-12-30): an
+# interactive run whose output is piped or redirected writes a log too, and wrote the endpoints
+# whole. Here the output is a pipe, as under "install.sh 2>&1 | tee install.log".
+out=$(bash -c "source $LIB; log_url 'https://rpc.example.test/v3/$STANDIN'"); [ "$out" = "https://rpc.example.test/..." ] && pass=$((pass+1)) || { fail=$((fail+1)); echo "FAIL: log_url in a piped interactive run shows the address whole"; }
+out=$(bash -c "source $LIB; _va_prompt 'Enter HTTP URLs [$HTTP_LIST]: '"); echo "$out" | grep -q "$STANDIN" && { fail=$((fail+1)); echo "FAIL: a piped interactive run's question shows its addresses"; } || pass=$((pass+1))
+echo "$out" | grep -q 'Enter HTTP URLs \[(address hidden)' && pass=$((pass+1)) || { fail=$((fail+1)); echo "FAIL: the question lost more than its addresses: [$(echo "$out" | sed "s/$STANDIN/KEY/g")]"; }
+# The three kinds of question go through it: what a piped run shows of each holds no address.
+for q in "ask_yes_no 'Keep [$HTTP_LIST]?' y" "prompt_value 'Enter [$HTTP_LIST]: ' V" "prompt_secret 'Key for [$HTTP_LIST]: ' V"; do
+    err=$(printf 'y\n' | bash -c "source $LIB; $q" 2>&1)
+    echo "$err" | grep -q "$STANDIN" && { fail=$((fail+1)); echo "FAIL: a piped interactive question leaked an address: ${q%% *}"; } || pass=$((pass+1))
+done
+# At a terminal the operator sees the address they typed, and the question as it is.
+out=$(bash -c "source $LIB; _VA_OUTPUT_IS_TERMINAL=1; log_url 'https://rpc.example.test/v3/$STANDIN'"); [ "$out" = "https://rpc.example.test/v3/$STANDIN" ] && pass=$((pass+1)) || { fail=$((fail+1)); echo "FAIL: log_url at a terminal changed what the operator sees"; }
+out=$(bash -c "source $LIB; _VA_OUTPUT_IS_TERMINAL=1; _va_prompt 'Enter [$HTTP_LIST]: '"); [ "$out" = "Enter [$HTTP_LIST]: " ] && pass=$((pass+1)) || { fail=$((fail+1)); echo "FAIL: a question at a terminal changed"; }
+# ... but never in an unattended run, whatever the output is.
+out=$(bash -c "export VERDIKTA_UNATTENDED=1; source $LIB; _VA_OUTPUT_IS_TERMINAL=1; log_url 'https://rpc.example.test/v3/$STANDIN'"); [ "$out" = "https://rpc.example.test/..." ] && pass=$((pass+1)) || { fail=$((fail+1)); echo "FAIL: an unattended run at a terminal shows the address whole"; }
+# What "a terminal" is: this script's own standard output AND standard error, read when the
+# library is sourced. Under a real pseudo-terminal it is one; with either of the two piped it is not.
+tty_says() { python3 - "$LIB" "$1" <<'PY'
+import os, pty, sys
+lib, redirect = sys.argv[1], sys.argv[2]
+out = []
+def read(fd):
+    data = os.read(fd, 4096)
+    out.append(data)
+    return b""
+try:
+    pty.spawn(["bash", "-c", "source %s; echo IS=$_VA_OUTPUT_IS_TERMINAL >/dev/tty %s" % (lib, redirect)], read)
+except OSError:
+    pass
+sys.stdout.write(b"".join(out).decode("utf-8", "replace"))
+PY
+}
+if python3 -c 'import pty' 2>/dev/null && [ -e /dev/tty ]; then
+    echo "$(tty_says '')" | grep -q 'IS=1' && pass=$((pass+1)) || { fail=$((fail+1)); echo "FAIL: at a real terminal the output is not taken for one: [$(tty_says '' | tr -d '\r')]"; }
+    # The library is sourced with standard error redirected: the lines go to a file, so no address is shown.
+    out=$(python3 - "$LIB" <<'PY'
+import os, pty, sys
+out = []
+def read(fd):
+    out.append(os.read(fd, 4096))
+    return b""
+try:
+    pty.spawn(["bash", "-c", "exec 2>/dev/null; source %s; echo IS=$_VA_OUTPUT_IS_TERMINAL" % sys.argv[1]], read)
+except OSError:
+    pass
+sys.stdout.write(b"".join(out).decode("utf-8", "replace"))
+PY
+)
+    echo "$out" | grep -q 'IS=0' && pass=$((pass+1)) || { fail=$((fail+1)); echo "FAIL: with standard error redirected the output is still taken for a terminal: [$(echo "$out" | tr -d '\r')]"; }
+fi
+out=$(bash -c "source $LIB; echo IS=\$_VA_OUTPUT_IS_TERMINAL"); [ "$out" = "IS=0" ] && pass=$((pass+1)) || { fail=$((fail+1)); echo "FAIL: a piped run is taken for a terminal: [$out]"; }
 # No install-path script prints an RPC address but through log_url (the lines 2026-12-29 found, and their kin).
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 leaks=$(grep -nE '(HTTP|WS)( [0-9$()+a-z]*)?[: =]+ *\$\{?(url|HTTP_URL_ARRAY|WS_URL_ARRAY|_display_http|_display_ws)' "$ROOT/bin/install.sh" "$ROOT/bin/setup-environment.sh" "$ROOT/bin/upgrade-arbiter.sh" "$ROOT/util/update-rpc-endpoints.sh" || true)
