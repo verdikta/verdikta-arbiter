@@ -24,13 +24,25 @@ problem() {
 # its provider retired (installer/util/justifier-models.json, beside this script's directory in
 # a checkout and in an install). Until 2026-12-29 the install took the numbers 1 to 10 and
 # nothing else, and 1 was a retired model. Without the list or python3 only the shape is checked.
+# A retired model's message says exactly what to change: an answers file written for an earlier
+# release can name one, and the run ends here (exit 65) before anything is stopped or installed.
+# A choice number is a position in THIS release's list, which is not the list of the release the
+# file was written for: what a number stands for now is said, on every run.
 justifier_answer() {
-    local key="$1" value="$2" tool picked
+    local key="$1" value="$2" otherwise="${3:-}" tool picked name use
+    [ -n "$otherwise" ] || otherwise="leave $key out for the default of this release"
     tool="$(cd "$(dirname "${BASH_SOURCE[0]}")/../util" 2>/dev/null && pwd)/justifier-models.py"
     if [ -f "$tool" ] && command -v python3 >/dev/null 2>&1; then
         if picked="$(python3 "$tool" resolve "$value" 2>&1)"; then
+            name="$(printf '%s' "$picked" | cut -f1,2 | tr '\t' ':')"
             case "$picked" in
-                *$'\t'retired) problem "$key names a model its provider has retired ($(printf '%s' "$picked" | cut -f1,2 | tr '\t' ':')): the justifier would be refused on every request" ;;
+                *$'\t'retired)
+                    use="$(python3 "$tool" retired "$name" 2>/dev/null | cut -f2)"
+                    problem "$key='$value' names a model its provider has retired ($name): the justifier would be refused on every request. Set $key=\"${use:-a model of installer/util/justifier-models.json}\"${use:+ (what this release offers in its place)}, or $otherwise" ;;
+                *)
+                    if [[ "$value" =~ ^[0-9]+$ ]]; then
+                        echo "Note: $key=$value is $name in this release. A number is a position in this release's list (installer/util/justifier-models.json), and the list changes between releases: write $key=\"$name\" to keep that model whatever the release." >&2
+                    fi ;;
             esac
         else
             problem "$key: $picked"
@@ -178,7 +190,7 @@ else
     fi
     if is_yes "${VA_UPGRADE_UPDATE_JUSTIFIER:-}" && [ -n "${VA_JUSTIFIER_MODEL:-}" ]; then
         case "$VA_JUSTIFIER_MODEL" in
-            *:*) justifier_answer VA_JUSTIFIER_MODEL "$VA_JUSTIFIER_MODEL" ;;
+            *:*) justifier_answer VA_JUSTIFIER_MODEL "$VA_JUSTIFIER_MODEL" "set VA_UPGRADE_UPDATE_JUSTIFIER=n to upgrade with the model the node has" ;;
             *)   problem "VA_JUSTIFIER_MODEL must be Provider:model" ;;
         esac
     fi
