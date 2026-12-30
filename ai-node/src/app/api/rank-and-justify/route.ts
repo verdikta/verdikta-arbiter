@@ -27,6 +27,20 @@ import { redactProviderText } from '../../../utils/redactProviderText';
 import { handleCodeReviewRequest, isCodeReviewBody } from '../../../lib/code-review/handler';
 import { JurorRecord, jurorFailure, justifierPrompt, resultRecord, withResultRecord } from '../../../utils/resultRecord';
 import { minSuccessfulModelsPercent, requiredJurors } from '../../../utils/juryQuorum';
+import {
+  buildHiddenTripwireDirective,
+  createHardeningContext,
+  scrubDefenseArtifacts,
+  wrapPreviousIterationResponses,
+  wrapUntrustedInput,
+} from '../../../lib/security/prompt-hardening';
+import {
+  AdvisorySecuritySummary,
+  analyzePromptInjection,
+  buildAdvisoryTelemetry,
+  checkTripwireTriggered,
+  formatSecurityAdvisoryLog,
+} from '../../../lib/security/injection-detector';
 import fs from 'fs';
 import path from 'path';
 
@@ -46,7 +60,11 @@ interface ModelInput {
 }
 
 interface RankAndJustifyInput {
-  prompt: string;
+  prompt?: string;
+  /** Optional trusted rubric/criteria block separated from untrusted submission content. */
+  rubric?: string;
+  /** Optional untrusted participant submission/evidence block. */
+  submission?: string;
   outcomes?: string[];  // Optional array of outcome descriptions
   models: ModelInput[];
   iterations?: number;
@@ -85,6 +103,8 @@ interface EvaluationMetadata {
   models_failed: number;
   success_threshold_met: boolean;
   total_duration_ms?: number;
+  /** Privacy-preserving advisory prompt-injection telemetry (never sole verdict authority). */
+  security?: AdvisorySecuritySummary;
 }
 
 interface ModelResult {
@@ -275,15 +295,27 @@ async function textModePOST(parsedBody: unknown, parseFailed: boolean, parseErro
       attachmentsCount: body.attachments?.length ?? 0
     });
 
-    // Input validation
-    if (!body.prompt || !Array.isArray(body.models) || body.models.length === 0) {
+    // Input validation (backward-compatible: accepts either `prompt` or structured `rubric` + `submission`)
+    const hasStructuredInput =
+      typeof body.rubric === 'string' &&
+      body.rubric.trim().length > 0 &&
+      typeof body.submission === 'string';
+    if ((!body.prompt && !hasStructuredInput) || !Array.isArray(body.models) || body.models.length === 0) {
       return NextResponse.json(
-        { error: 'Invalid input. "prompt" and "models" are required.' },
+        { error: 'Invalid input. "prompt" (or "rubric" + "submission") and "models" are required.' },
         { status: 400 }
       );
     }
 
-    const prompt = body.prompt;
+    const prompt = typeof body.prompt === 'string' ? body.prompt : '';
+    const hardeningCtx = createHardeningContext();
+    const wrappedInput = wrapUntrustedInput({
+      prompt,
+      rubric: body.rubric,
+      submission: body.submission,
+      context: hardeningCtx,
+    });
+    const tripwireDirective = buildHiddenTripwireDirective(hardeningCtx);
     const iterations = body.iterations || 1;
     const models = body.models;
     
@@ -387,6 +419,15 @@ async function textModePOST(parsedBody: unknown, parseFailed: boolean, parseErro
     }
 
     const requestHasPdf = prepared.pdfs.size > 0;
+    const attachmentTextsForScan = prepared.processed.results
+      .filter(result => result.attachment.type === 'text' && typeof result.attachment.content === 'string')
+      .map(result => result.attachment.content)
+      .join('\n\n');
+    const scanSample = attachmentTextsForScan
+      ? `${wrappedInput.normalization.text}\n\n${attachmentTextsForScan}`
+      : wrappedInput.normalization.text;
+    const injectionDetection = analyzePromptInjection(scanSample, wrappedInput.normalization);
+    let tripwireTriggered = false;
     const jurors: JurorState[] = models.map((modelInfo, index) => {
       const support = pdfSupport[index];
       const view = attachmentsForJuror(prepared, attachmentNoteRefs, support);
@@ -434,12 +475,17 @@ async function textModePOST(parsedBody: unknown, parseFailed: boolean, parseErro
       // The full prompt for this iteration. Every juror gets the same one except for
       // the attachment notes: the image notes are shared, and each juror is told which
       // PDFs it sees only as text (none for a juror that is sent the files).
+      // Trusted arbiter attachment notes remain outside the untrusted boundary block.
       const previousResponsesText = i > 0 && previousIterationResponses.length > 0
-        ? previousIterationResponses.join('\n\n')
+        ? wrapPreviousIterationResponses(previousIterationResponses, hardeningCtx)
         : null;
+      const trustedPrePrompt = prePromptConfig.getPrompt(body.outcomes, {
+        boundaryNonce: hardeningCtx.boundaryNonce,
+        tripwireDirective,
+      });
       const promptFor = (jurorNotes: string[]): string => {
-        const jurorPrompt = appendAttachmentNotes(prompt, [...attachmentNotes, ...jurorNotes]);
-        const iterationPrompt = `${prePromptConfig.getPrompt(body.outcomes)}\n\n${jurorPrompt}`;
+        const jurorPrompt = appendAttachmentNotes(wrappedInput.wrappedText, [...attachmentNotes, ...jurorNotes]);
+        const iterationPrompt = `${trustedPrePrompt}\n\n${jurorPrompt}`;
         return previousResponsesText === null
           ? iterationPrompt
           : `${iterationPrompt}\n\n${postPromptConfig.prompt.replace('{{previousResponses}}', previousResponsesText)}`;
@@ -721,11 +767,15 @@ async function textModePOST(parsedBody: unknown, parseFailed: boolean, parseErro
           
           // Add justifications from ALL models (including failed ones for transparency)
           result.justifications.forEach((justification: string) => {
-            iterationJustifications.push(justification);
+            if (checkTripwireTriggered([justification], hardeningCtx)) {
+              tripwireTriggered = true;
+            }
+            const scrubbedJustification = scrubDefenseArtifacts(justification, hardeningCtx);
+            iterationJustifications.push(scrubbedJustification);
             
             // Format for previous iteration responses if not the last iteration
             if (i < iterations - 1) {
-              const formattedResponse = `From ${modelInfo.provider} - ${modelInfo.model}:\nScore: ${result.modelAverage}\nJustification: ${justification.replace(`From model ${modelInfo.model}:\n`, '')}`;
+              const formattedResponse = `From ${modelInfo.provider} - ${modelInfo.model}:\nScore: ${result.modelAverage}\nJustification: ${scrubbedJustification.replace(`From model ${modelInfo.model}:\n`, '')}`;
               previousIterationResponses.push(formattedResponse);
             }
           });
@@ -737,9 +787,12 @@ async function textModePOST(parsedBody: unknown, parseFailed: boolean, parseErro
         // The External Adapter publishes this string in mode 0 (handleProviderError): the
         // failure reasons in an InsufficientModelsError are redacted already, anything else
         // is redacted here. A message that is not a string is returned as it always was.
-        const publicError = error instanceof InsufficientModelsError || typeof error.message !== 'string'
-          ? error.message
-          : redactProviderText(error.message, PUBLIC_ERROR_MAX_CHARS);
+        const publicError = scrubDefenseArtifacts(
+          error instanceof InsufficientModelsError || typeof error.message !== 'string'
+            ? error.message
+            : redactProviderText(error.message, PUBLIC_ERROR_MAX_CHARS),
+          hardeningCtx,
+        );
 
         // Determine the specific error message and return appropriate response
         if (error.message?.includes('Invalid model input') || error.message?.includes('Unsupported provider')) {
@@ -876,7 +929,13 @@ ${appendAttachmentNotes(prompt, attachmentNotes)}\n`); // Assuming base prompt i
           }
           
           // Strip thinking blocks from justifier response (handles both success and timeout cases)
-          finalJustification = withResultRecord(record, stripThinkingBlocks(finalJustification));
+          if (checkTripwireTriggered([finalJustification], hardeningCtx)) {
+            tripwireTriggered = true;
+          }
+          finalJustification = withResultRecord(
+            record,
+            scrubDefenseArtifacts(stripThinkingBlocks(finalJustification), hardeningCtx),
+          );
           logInteraction(`Response from Justifier:
 ${finalJustification}\n`);
           
@@ -974,6 +1033,24 @@ ${finalJustification}\n`);
     // Calculate metadata for enhanced error reporting
     const successfulModelsCount = allStructuredModelResults.filter(m => m.status === 'success').length;
     const failedModelsCount = allStructuredModelResults.filter(m => m.status !== 'success').length;
+    const securityTelemetry = buildAdvisoryTelemetry(
+      injectionDetection,
+      wrappedInput.normalization,
+      tripwireTriggered,
+    );
+
+    // Privacy-preserving advisory log line (no raw prompt text, no marker value).
+    console.log(formatSecurityAdvisoryLog(securityTelemetry));
+
+    const scrubbedModelResults = allStructuredModelResults.map(result =>
+      typeof result.error_message === 'string'
+        ? { ...result, error_message: scrubDefenseArtifacts(result.error_message, hardeningCtx) }
+        : result,
+    );
+    const scrubbedWarnings = warnings.map(warning => ({
+      ...warning,
+      message: scrubDefenseArtifacts(warning.message, hardeningCtx),
+    }));
     
     // Format the final response using results from the LAST iteration
     const responseBody: RankAndJustifyOutput = {
@@ -986,17 +1063,18 @@ ${finalJustification}\n`);
              outcome: 'unnamed', // Match previous implicit behavior if no outcomes provided
              score: Math.floor(score)
            })),
-       justification: finalJustification,
+       justification: scrubDefenseArtifacts(finalJustification, hardeningCtx),
        // Enhanced error reporting fields (backward compatible)
        metadata: {
          models_requested: models.length,
          models_successful: successfulModelsCount,
          models_failed: failedModelsCount,
          success_threshold_met: true,
-         total_duration_ms: Date.now() - requestStartTime
+         total_duration_ms: Date.now() - requestStartTime,
+         security: securityTelemetry,
        },
-       model_results: allStructuredModelResults,
-       ...(warnings.length > 0 && { warnings: warnings }) // Only include if there are warnings
+       model_results: scrubbedModelResults,
+       ...(scrubbedWarnings.length > 0 && { warnings: scrubbedWarnings }) // Only include if there are warnings
      };
 
     // Calculate total request time and log comprehensive timing summary
