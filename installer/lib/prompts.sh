@@ -56,9 +56,21 @@ unattended_mode() {
 # were in the job log with their keys; the upgrade's and update-rpc-endpoints.sh's questions
 # also carry the node's CURRENT addresses in their own text ("[...]" defaults).
 #
+# The rule is about where the lines go, not about how the questions are answered: an
+# interactive run whose output is piped or redirected ("install.sh 2>&1 | tee install.log")
+# writes a log too, and until 2026-12-30 it wrote the endpoints whole (review). So an address is
+# shown as it is only when this script's own standard output and standard error are both a
+# terminal, read once, when this file is sourced (inside "$(...)" the output is never one).
+#
 #   _va_public TEXT  -> TEXT with every address (scheme://...) replaced by "(address hidden)"
 #   public_url URL   -> scheme://host and "/..." where a path or query was cut off
-#   log_url URL      -> public_url in unattended mode, the URL as it is at a terminal
+#   log_url URL      -> the URL as it is at a terminal, public_url everywhere else
+#   _va_prompt TEXT  -> a question's text as an interactive run shows it: as it is at a
+#                       terminal, without its addresses everywhere else
+if [ -t 1 ] && [ -t 2 ]; then _VA_OUTPUT_IS_TERMINAL=1; else _VA_OUTPUT_IS_TERMINAL=0; fi
+shows_addresses() {
+    ! unattended_mode && [ "$_VA_OUTPUT_IS_TERMINAL" = "1" ]
+}
 _va_public() {
     printf '%s' "$1" | sed -E 's#[A-Za-z][A-Za-z0-9+.-]*://[^][:space:];,"<>()]*#(address hidden)#g'
 }
@@ -78,7 +90,11 @@ public_url() {
 }
 
 log_url() {
-    if unattended_mode; then public_url "$1"; else printf '%s' "$1"; fi
+    if shows_addresses; then printf '%s' "$1"; else public_url "$1"; fi
+}
+
+_va_prompt() {
+    if shows_addresses; then printf '%s' "$1"; else _va_public "$1"; fi
 }
 
 # unattended_fail KEY PROMPT [REASON]
@@ -170,6 +186,7 @@ ask_yes_no() {
         prompt_text="$prompt (y/n)"
     fi
 
+    prompt_text="$(_va_prompt "$prompt_text")"
     while true; do
         if ! read -p "$prompt_text: " response; then
             _prompt_eof_fail "$prompt"
@@ -203,7 +220,7 @@ prompt_value() {
             *)     echo "${shown}${value}  [unattended${key:+: $key}]" >&2 ;;
         esac
     else
-        if ! read -p "$prompt" value; then
+        if ! read -p "$(_va_prompt "$prompt")" value; then
             _prompt_eof_fail "$prompt"
         fi
     fi
@@ -226,7 +243,7 @@ prompt_secret() {
             echo "$(_va_public "$prompt")(blank)  [unattended${key:+: $key}]" >&2
         fi
     else
-        if ! read -sp "$prompt" value; then
+        if ! read -sp "$(_va_prompt "$prompt")" value; then
             echo
             _prompt_eof_fail "$prompt"
         fi
