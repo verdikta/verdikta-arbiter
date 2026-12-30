@@ -255,6 +255,10 @@ has "gVisor executable by anyone: the runner's user asks it its release" "$(stat
 has "disk 40 GB by default" "$l" "^fallocate -l 40G "
 has "ext4 without root's reserve" "$l" "^mkfs.ext4 .*-m 0"
 has "mkfs does not punch holes in the allocated image" "$l" "^mkfs.ext4 .*-E nodiscard"
+# ...and writes the inode tables and the journal itself: left lazy, ext4 zeroes them after the
+# first mount through the loop device, which on a kernel before 5.19 punches them out of the
+# image (2026-12-29: a fresh install 1.3 GB short of its 40 GB, and a doctor warning for it).
+has "mkfs leaves ext4 nothing to zero later" "$l" "^mkfs.ext4 .*-E nodiscard,lazy_itable_init=0,lazy_journal_init=0 "
 hasnt "no partial image left" "$(ls "$P/var/lib")" "partial"
 [ -f "$P/var/lib/verdikta-code-runner.img" ] && ok || bad "no disk image"
 has "warms the base by digest with a platform"   "$l" "pull --quiet --platform linux/amd64 ghcr.io/foundry-rs/foundry:v1.8.5@sha256:aaa"

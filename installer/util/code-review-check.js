@@ -29,6 +29,9 @@ const KNOWN_CODE_CLASSES = [133, 134];
 const CANARY_CLASS = 5555;
 /** What a pull of the largest image needs free: the class's 6 GB, its 1,792 MiB of scratch, the 1 GiB reserve. */
 const PULL_ROOM_BYTES = (6000 + 1792 + 1024) * 1024 * 1024;
+// What the filesystem beside the sandbox's disk image keeps for the arbiter itself (its database,
+// logs, a build) after the image has taken every byte it is short of. sandbox.disk warns below it.
+const ROOT_SPARE_BYTES = 10 * 1024 ** 3;
 const DEFAULT_RUNNER_PORT = 8090;
 const DEFAULT_ADAPTER_URL = 'http://127.0.0.1:8080';
 
@@ -595,11 +598,33 @@ function doctorDisk(health, env) {
     finding('FAIL', id, `the runner's daemon stores under ${rootDir || 'unknown'}, not ${mount}`, hint);
     return;
   }
+  // The image is allocated in full when it is made and at every start of its unit, so that the
+  // sandbox's writes can never be what fills the filesystem the image lies on. A trim of the
+  // mount can give that space back: a loop device turns a discard, and a write of zeroes, into
+  // a hole in its file, and on a kernel before 5.19 nothing a unit can set stops it (the unit
+  // writes 0 to discard_max_bytes; those kernels ask a queue flag, not that limit). What matters
+  // is not the allocation figure but whether the filesystem beside the image still has room for
+  // what is missing, with something to spare for the arbiter itself. Until 2026-12-30 any hole
+  // was a WARN: a node warned about its own fresh install (ext4 zeroed its inode tables after the
+  // first mount: 1.3 GB of holes), and again after every trim, with a repair that did not hold.
   const image = `${mount}.img`;
   const stat = fs.existsSync(image) ? fs.statSync(image) : null;
+  const gb = (bytes) => Math.round(bytes / 1024 ** 3);
+  let holes = '';
   if (stat && stat.blocks * 512 < stat.size) {
-    finding('WARN', id, `${image} is sparse: ${Math.round((stat.blocks * 512) / 1024 ** 3)} GB of ${Math.round(stat.size / 1024 ** 3)} GB allocated, so its writes can spend the root filesystem`, `sudo fallocate -l ${stat.size} ${image}`);
-    return;
+    const missing = stat.size - stat.blocks * 512;
+    const beside = path.dirname(image);
+    const avail = Number((tool('df', ['-B1', '--output=avail', beside]).out.split('\n').pop() || '').trim());
+    const reserve = `sudo fallocate -l ${stat.size} ${image}`;
+    if (!Number.isFinite(avail) || avail <= 0) {
+      finding('WARN', id, `${image} is sparse: ${gb(stat.blocks * 512)} GB of ${gb(stat.size)} GB allocated, and the free space of ${beside} could not be read: its writes may be able to fill that filesystem`, reserve);
+      return;
+    }
+    if (avail < missing + ROOT_SPARE_BYTES) {
+      finding('WARN', id, `${image} is sparse: ${gb(stat.blocks * 512)} GB of ${gb(stat.size)} GB allocated, and the ${gb(missing)} GB that are missing do not fit the ${gb(avail)} GB free on its filesystem with ${gb(ROOT_SPARE_BYTES)} GB to spare: the sandbox's writes can fill that filesystem`, `Free space on the filesystem of ${beside}, or reserve the image's again: ${reserve} (a trim of ${mount} can give it back; what holds is room beside the image)`);
+      return;
+    }
+    holes = `; ${gb(missing)} GB of its image are not allocated (a trim of the mount gives space back), and the ${gb(avail)} GB free beside the image cover them`;
   }
   const free = health.body && health.body.dataRoot ? health.body.dataRoot.freeBytes : null;
   const size = `${Math.round(Number(tool('findmnt', ['-bno', 'SIZE', mount]).out) / 1024 ** 3)} GB`;
@@ -607,7 +632,7 @@ function doctorDisk(health, env) {
     finding('WARN', id, `${(free / 1024 ** 3).toFixed(1)} GB free of ${size} on ${mount}: the largest env image needs ${(PULL_ROOM_BYTES / 1024 ** 3).toFixed(1)} GB, and only unpinned images can be evicted for it`, hint);
     return;
   }
-  finding('PASS', id, `ext4 on ${source}, ${size} at ${mount}${typeof free === 'number' ? `, ${(free / 1024 ** 3).toFixed(1)} GB free` : ''}`);
+  finding('PASS', id, `ext4 on ${source}, ${size} at ${mount}${typeof free === 'number' ? `, ${(free / 1024 ** 3).toFixed(1)} GB free` : ''}${holes}`);
 }
 
 function doctorConformance(health, p) {

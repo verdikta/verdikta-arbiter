@@ -421,8 +421,18 @@ that fails removes what it made; a failed refresh keeps it. The runner's
 daemon has its own empty bridge `vcr0` and no iptables, so nothing there can publish a port: the
 self-test's registry uses the host network. **Never give a second dockerd `"bridge": "none"`: it deletes
 the host's `docker0` when it starts** (measured on Docker 29; `removeDefaultBridgeInterface`). A loop
-device turns a discard into a hole in its file, so `mkfs.ext4` gets `-E nodiscard` (it otherwise left
-40 GB `fallocate`d at 3 GB, measured) and the disk unit sets the device's `discard_max_bytes` to 0 for `fstrim`. `register-oracle*.sh` refuse a code class, or 5555 with code review
+device turns a discard, and a write of zeroes, into a hole in its file, so `mkfs.ext4` gets `-E nodiscard` (it
+otherwise left 40 GB `fallocate`d at 3 GB, measured) and `lazy_itable_init=0,lazy_journal_init=0` (left lazy, ext4
+zeroes its inode tables after the first mount: 1,280 MiB of holes in a 40 GB image), and the disk unit sets the
+device's `discard_max_bytes` to 0. **That setting stops a trim from kernel 5.19 on only.** Before it (Ubuntu 22.04's
+5.15, 20.04's 5.4) the block layer asks a queue flag, not the limit, so the unit's check reads 0 and a trim of the
+mount still punches the image's free space out: on the first 5.15 server a fully allocated image was at 3 GB half
+an hour after a repair (2026-12-29; from the kernel's source and that server's two figures, not reproduced: neither
+CI's runners nor Docker Desktop have such a kernel). Nothing of ours trims; whatever trims every mounted
+filesystem does. So the allocation is a reserve made at every start of the unit, and the doctor's `sandbox.disk`
+judges what matters when it is short: whether the filesystem beside the image has room for the missing bytes with
+10 GB to spare (PASS, saying so), and WARN only when it has not. Do not make a hole in the image a warning again:
+a node then warns about its own fresh install and after every trim, with a repair that does not hold. `register-oracle*.sh` refuse a code class, or 5555 with code review
 on, without a pass, and one job on both code classes. `code-runner/start.sh` refuses any Docker
 endpoint but its own socket. The token, the pass and the lock are in `<install>/code-runner-state/`, outside
 what an upgrade replaces. Operator notes: `installer/docs/maintenance/code-review-sandbox.md`.
