@@ -166,6 +166,58 @@ is "the tool takes an offered model" "$rc" "0"
 out=$(printf '\n' | bash "$ROOT/util/update-justifier-model.sh" --install-dir "$N" --dry-run 2>&1)
 has "the tool lists what this release offers" "$out" "$first"
 
+# The tool writes every place the installer reads the choice from, not the AI Node's file alone.
+# 2026-12-29: a node's justifier was changed with this tool, and the checkout's ai-node/.env.local
+# and installer/.env in both places still named the retired model; install.sh
+# --resume-registration would have copied it back over the node's.
+H="$T/home"; IN="$H/verdikta-arbiter-node"; CO="$H/verdikta-arbiter"
+mkdir -p "$IN/ai-node" "$IN/installer" "$CO/ai-node" "$CO/installer"
+cp "$TOOL" "$LIST" "$IN/"
+for d in "$IN" "$CO"; do
+    printf 'JUSTIFIER_MODEL=%s\nOPENAI_API_KEY=k\nLOG_LEVEL=info\n' "$RETIRED" > "$d/ai-node/.env.local"
+    printf 'DEPLOYMENT_NETWORK="base_sepolia"\nJUSTIFICATION_MODEL_PROVIDER="OpenAI"\nJUSTIFICATION_MODEL_NAME="%s"\nNETWORK_TYPE="testnet"\n' "${RETIRED#*:}" > "$d/installer/.env"
+    chmod 600 "$d/installer/.env" "$d/ai-node/.env.local"
+done
+printf 'OPENAI_API_KEY="k"\nANTHROPIC_API_KEY=""\nHYPERBOLIC_API_KEY=""\nXAI_API_KEY=""\nOPENROUTER_API_KEY=""\n' > "$IN/installer/.api_keys"
+tool() { env -i PATH="$PATH" HOME="$H" bash "$ROOT/util/update-justifier-model.sh" --install-dir "$IN" --no-restart "$@" </dev/null 2>&1; }
+out=$(tool --dry-run --model "$first")
+has "dry run: names the AI Node's file" "$out" "$IN/ai-node/.env.local: JUSTIFIER_MODEL: replace"
+has "dry run: names the install's record" "$out" "$IN/installer/.env: JUSTIFICATION_MODEL_PROVIDER"
+has "dry run: names the checkout's record" "$out" "$CO/installer/.env: JUSTIFICATION_MODEL_PROVIDER"
+has "dry run: names the checkout's copy" "$out" "$CO/ai-node/.env.local: JUSTIFIER_MODEL="
+has "dry run: changes nothing" "$(cat "$IN/ai-node/.env.local" "$CO/installer/.env")" "${RETIRED#*:}"
+out=$(tool --model "$first"); is "the tool ends well" "$?" "0"
+for f in "$IN/ai-node/.env.local" "$CO/ai-node/.env.local"; do
+    is "written: $f" "$(grep '^JUSTIFIER_MODEL=' "$f")" "JUSTIFIER_MODEL=$first"
+    has "the rest of $f is kept" "$(cat "$f")" "^LOG_LEVEL=info$"
+done
+for f in "$IN/installer/.env" "$CO/installer/.env"; do
+    is "written: $f provider" "$(grep '^JUSTIFICATION_MODEL_PROVIDER=' "$f")" "JUSTIFICATION_MODEL_PROVIDER=\"${first%%:*}\""
+    is "written: $f model" "$(grep '^JUSTIFICATION_MODEL_NAME=' "$f")" "JUSTIFICATION_MODEL_NAME=\"${first#*:}\""
+    has "the rest of $f is kept" "$(cat "$f")" '^NETWORK_TYPE="testnet"$'
+    is "$f keeps its mode" "$(stat -c '%a' "$f" 2>/dev/null || stat -f '%Lp' "$f")" "600"
+done
+left=$(grep -rl "${RETIRED#*:}" "$IN/ai-node/.env.local" "$IN/installer/.env" "$CO/ai-node/.env.local" "$CO/installer/.env" || true)
+is "the old model is named in none of them" "$left" ""
+# What install-ai-node.sh would apply from the record is the new model.
+is "the record reads back as the new model" "$(bash -c ". '$CO/installer/.env'; echo \"\$JUSTIFICATION_MODEL_PROVIDER:\$JUSTIFICATION_MODEL_NAME\"")" "$first"
+# A model name with a slash, as the Hyperbolic ones have, is written whole.
+out=$(env -i PATH="$PATH" HOME="$H" HYPERBOLIC_API_KEY= bash -c "sed -i.b 's/^HYPERBOLIC_API_KEY=.*/HYPERBOLIC_API_KEY=\"k\"/' '$IN/installer/.api_keys'; bash '$ROOT/util/update-justifier-model.sh' --install-dir '$IN' --no-restart --model 'Hyperbolic:Org/Some-Model-1.5'" </dev/null 2>&1)
+is "a slash in the name: the record" "$(grep '^JUSTIFICATION_MODEL_NAME=' "$CO/installer/.env")" 'JUSTIFICATION_MODEL_NAME="Org/Some-Model-1.5"'
+is "a slash in the name: the AI Node's file" "$(grep '^JUSTIFIER_MODEL=' "$IN/ai-node/.env.local")" "JUSTIFIER_MODEL=Hyperbolic:Org/Some-Model-1.5"
+# No checkout to be found: the node's own two files are written, and the tool says there was nothing else.
+rm -rf "$CO"
+out=$(tool --model "$first")
+has "no checkout: said" "$out" "no checkout found"
+is "no checkout: the install's record is written" "$(grep '^JUSTIFICATION_MODEL_NAME=' "$IN/installer/.env")" "JUSTIFICATION_MODEL_NAME=\"${first#*:}\""
+# A directory of that name outside HOME, or without an installer env of its own, is not written to.
+mkdir -p "$T/elsewhere/verdikta-arbiter-node/ai-node" "$T/elsewhere/verdikta-arbiter-node/installer" "$T/elsewhere/verdikta-arbiter/installer"
+cp "$TOOL" "$LIST" "$T/elsewhere/verdikta-arbiter-node/"; cp "$IN/installer/.api_keys" "$T/elsewhere/verdikta-arbiter-node/installer/"
+printf 'JUSTIFIER_MODEL=%s\n' "$RETIRED" > "$T/elsewhere/verdikta-arbiter-node/ai-node/.env.local"
+printf 'DEPLOYMENT_NETWORK="base_sepolia"\nJUSTIFICATION_MODEL_NAME="untouched"\n' > "$T/elsewhere/verdikta-arbiter/installer/.env"
+env -i PATH="$PATH" HOME="$H" bash "$ROOT/util/update-justifier-model.sh" --install-dir "$T/elsewhere/verdikta-arbiter-node" --no-restart --model "$first" </dev/null >/dev/null 2>&1
+is "a checkout outside HOME is left alone" "$(grep '^JUSTIFICATION_MODEL_NAME=' "$T/elsewhere/verdikta-arbiter/installer/.env")" 'JUSTIFICATION_MODEL_NAME="untouched"'
+
 # The doctor's ai.justifier_model: FAIL, with the command. Its real code, a stub emit.
 DOCTOR="$ROOT/util/arbiter-doctor.sh"
 fn=$(awk '/^_justifier_retired\(\) \{/{p=1} p{print} p&&/^\}/{exit}' "$DOCTOR")

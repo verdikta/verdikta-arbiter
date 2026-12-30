@@ -659,6 +659,27 @@ EXTERNAL_ADAPTER_SRC_DIR="$(dirname "$INSTALLER_DIR")/external-adapter"
 CHAINLINK_NODE_SRC_DIR="$(dirname "$INSTALLER_DIR")/chainlink-node"
 CODE_RUNNER_SRC_DIR="$(dirname "$INSTALLER_DIR")/code-runner"
 
+# keep_live_env FILE / restore_live_env FILE: around a copy of a component into an install that
+# is already there (--resume-registration). The install's own env file is the node's live one:
+# its justifier model, keys and log level may have been changed there since the install
+# (update-justifier-model.sh, update-pinata-key.sh, by hand), and the checkout's copy is what
+# they were on the day of the install. Until 2026-12-30 a resume copied the checkout's over it,
+# which brought a retired justifier back on a node where it had been replaced. A rename inside
+# the file's own directory: the credentials in it go nowhere else. A copy left by a run that
+# stopped half way is put back first.
+keep_live_env() {
+    local file="$1"
+    [ "$SKIP_TO_REGISTRATION" = "true" ] || return 0
+    if [ -f "$file.live" ]; then mv -f "$file.live" "$file"; fi
+    if [ -f "$file" ]; then mv -f "$file" "$file.live"; fi
+}
+restore_live_env() {
+    local file="$1"
+    [ -f "$file.live" ] || return 0
+    mv -f "$file.live" "$file"
+    echo -e "${BLUE}Kept this node's own $(basename "$(dirname "$file")")/$(basename "$file"): a resume does not replace a live configuration with the checkout's.${NC}"
+}
+
 # Copy AI Node (including .env.local and other configurations)
 if [ -d "$AI_NODE_SRC_DIR" ]; then
     echo -e "${BLUE}Copying configured AI Node...${NC}"
@@ -666,7 +687,9 @@ if [ -d "$AI_NODE_SRC_DIR" ]; then
     shopt -s dotglob
     # Copy contents of source directory, not the directory itself (fixes double nesting)
     mkdir -p "$INSTALL_DIR/ai-node"
+    keep_live_env "$INSTALL_DIR/ai-node/.env.local"
     cp -r "$AI_NODE_SRC_DIR/." "$INSTALL_DIR/ai-node/"
+    restore_live_env "$INSTALL_DIR/ai-node/.env.local"
     shopt -u dotglob
     echo -e "${GREEN}AI Node copied to $INSTALL_DIR/ai-node${NC}"
     
@@ -700,7 +723,9 @@ if [ -d "$EXTERNAL_ADAPTER_SRC_DIR" ]; then
     # Enable dotglob to ensure hidden files like .env are copied
     shopt -s dotglob
     mkdir -p "$INSTALL_DIR/external-adapter"
+    keep_live_env "$INSTALL_DIR/external-adapter/.env"
     cp -r "$EXTERNAL_ADAPTER_SRC_DIR/." "$INSTALL_DIR/external-adapter/"
+    restore_live_env "$INSTALL_DIR/external-adapter/.env"
     shopt -u dotglob
     echo -e "${GREEN}External Adapter copied to $INSTALL_DIR/external-adapter${NC}"
     
