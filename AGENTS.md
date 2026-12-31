@@ -123,7 +123,7 @@ commits → reveals → finalization at the N-th counted reveal → `settle` aft
 scores. M+ = K - max(1, floor((K - M) / 2)), never below M (Small 6/5: 5, Medium 8/5: 7, Large 21/16:
 19, Jumbo 50/38: 44): a Small round's fifth commit closes the phase, all five committers are promoted,
 and the sixth seat's later commit is ignored. A round's T+ is `tPlus()` (155 s) or its timeout /
-`T_PLUS_DIVISOR()` (6), whichever is longer (900 s → 155, 1,800 → 300, 3,600 → 600, 7,200 → 1,200);
+`tPlusDivisor()` (6 by default, an owner setting), whichever is longer (900 s → 155, 1,800 → 300, 3,600 → 600, 7,200 → 1,200);
 `getRoundInfo(aggId).windowEnd` holds it. These rules, the 7,200 s `maxTimeout()`, the bonus factor and
 the -20 idle charge below are the source's since 2026-12-24; the deployed testnet contracts still use
 the earlier values (M+ = M + ceil((K - M) / 2), T+ = `tPlus()`, 3,600 s, bonus 3 x the fee, idle -50)
