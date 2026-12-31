@@ -1,18 +1,17 @@
 /**
  * @jest-environment node
  *
- * Every juror answers, or the arbiter does not (utils/juryQuorum.ts).
+ * How many jurors must answer before the arbiter does (utils/juryQuorum.ts).
  *
- * Until 2026-11 half the jury was enough, so a two-model jury was answered by one model
- * when the other failed, and the arbiter committed that model's scores as the jury's. Each
- * way a juror failed in a month of bounty records (20 October to 21 November 2026, 12 of
- * 314 two-juror evaluations) is replayed here through the real route: a provider that
- * refused the operator's key, a provider at its usage limit, a juror that did not answer in
- * time, a reply that could not be read. Each is now the 400 on which the External Adapter
- * commits nothing, and the justifier is never asked to explain half a jury.
- *
- * MIN_SUCCESSFUL_MODELS_PERCENT stays the operator's override; the tests of what a
- * response says about a failed juror run with it (test-support/jury-quorum.ts).
+ * By default one (owner decision 2026-12-31): the arbiter answers with the models that are
+ * available, and only a jury of no answers gives no answer. With
+ * MIN_SUCCESSFUL_MODELS_PERCENT=1, the default from 2026-11 to 2026-12-31, every juror must
+ * answer. Each way a juror failed in a month of bounty records (20 October to 21 November
+ * 2026, 12 of 314 two-juror evaluations) is replayed here through the real route with that
+ * setting: a provider that refused the operator's key, a provider at its usage limit, a juror
+ * that did not answer in time, a reply that could not be read. Each is then the 400 on which
+ * the External Adapter commits nothing, and the justifier is never asked to explain half a
+ * jury.
  */
 import fs from 'fs';
 import os from 'os';
@@ -88,11 +87,12 @@ afterEach(() => {
 });
 
 describe('the share of jurors that must answer', () => {
-  test('every juror, unless the operator says otherwise', () => {
-    expect(DEFAULT_MIN_SUCCESSFUL_MODELS_PERCENT).toBe(1);
-    expect(minSuccessfulModelsPercent(undefined)).toBe(1);
-    expect(minSuccessfulModelsPercent('')).toBe(1);
-    expect(minSuccessfulModelsPercent('  ')).toBe(1);
+  test('one juror, unless the operator says otherwise', () => {
+    expect(DEFAULT_MIN_SUCCESSFUL_MODELS_PERCENT).toBe(0);
+    expect(minSuccessfulModelsPercent(undefined)).toBe(0);
+    expect(minSuccessfulModelsPercent('')).toBe(0);
+    expect(minSuccessfulModelsPercent('  ')).toBe(0);
+    expect(requiredJurors(2, DEFAULT_MIN_SUCCESSFUL_MODELS_PERCENT)).toBe(1);
   });
 
   test('the operator\'s share is used as it is set', () => {
@@ -101,9 +101,9 @@ describe('the share of jurors that must answer', () => {
     expect(minSuccessfulModelsPercent('1')).toBe(1);
   });
 
-  test.each(['half', '50%', 'NaN', 'Infinity'])('"%s" is not a share: every juror, and the log says so', (raw) => {
-    expect(minSuccessfulModelsPercent(raw)).toBe(1);
-    expect(lines(logged.warn)).toEqual(['⚠️ MIN_SUCCESSFUL_MODELS_PERCENT is not a number; every juror is required']);
+  test.each(['half', '50%', 'NaN', 'Infinity'])('"%s" is not a share: the default, and the log says so', (raw) => {
+    expect(minSuccessfulModelsPercent(raw)).toBe(0);
+    expect(lines(logged.warn)).toEqual(['⚠️ MIN_SUCCESSFUL_MODELS_PERCENT is not a number; one juror is enough, as by default']);
   });
 
   test('a number outside the range is held to it', () => {
@@ -123,7 +123,32 @@ describe('the share of jurors that must answer', () => {
   });
 });
 
-describe('by default, a jury that is not whole gives no answer', () => {
+describe('by default, the arbiter answers with the jurors that are available', () => {
+  test('one of two jurors is enough, and the record says whose result it is', async () => {
+    providers({ OpenAI: failing(refusedKey), Anthropic: answering(FUND) });
+
+    const { status, body } = await post(REQUEST);
+
+    expect(status).toBe(200);
+    expect(body.metadata).toMatchObject({ models_requested: 2, models_successful: 1, models_failed: 1 });
+    expect(body.justification).toContain("JURORS (1 of 2 answered; the result is that one juror's scores)");
+    expect(body.warnings).toHaveLength(1);
+  });
+
+  test('none of two is not: 400, and the justifier is never asked', async () => {
+    providers({ OpenAI: failing(refusedKey), Anthropic: failing(usageLimit) });
+
+    const { status, body } = await post(REQUEST);
+
+    expect(status).toBe(400);
+    expect(body.error).toContain('Insufficient successful models: 0/2 (minimum required: 1).');
+    expect(justifier.generateResponse).not.toHaveBeenCalled();
+  });
+});
+
+describe('MIN_SUCCESSFUL_MODELS_PERCENT=1: a jury that is not whole gives no answer', () => {
+  allowPartialJury('1');
+
   test('a provider refused the key (bounty 398, submission 3): 400, no scores, and the justifier is never asked', async () => {
     providers({ OpenAI: failing(refusedKey), Anthropic: answering(FUND) });
 
@@ -248,7 +273,7 @@ describe('by default, a jury that is not whole gives no answer', () => {
   });
 });
 
-describe('MIN_SUCCESSFUL_MODELS_PERCENT=0.5, the rule before this one', () => {
+describe('MIN_SUCCESSFUL_MODELS_PERCENT=0.5, the rule before 2026-11', () => {
   allowPartialJury();
 
   test('one of two jurors is enough, and the record says whose result it is', async () => {
@@ -275,14 +300,13 @@ describe('MIN_SUCCESSFUL_MODELS_PERCENT=0.5, the rule before this one', () => {
 });
 
 describe('MIN_SUCCESSFUL_MODELS_PERCENT set to something else', () => {
-  test('not a number: every juror is required', async () => {
+  test('not a number: the default, one juror is enough', async () => {
     process.env.MIN_SUCCESSFUL_MODELS_PERCENT = 'half';
     providers({ OpenAI: failing(refusedKey), Anthropic: answering(FUND) });
 
-    const { status, body } = await post(REQUEST);
+    const { status } = await post(REQUEST);
 
-    expect(status).toBe(400);
-    expect(body.error).toContain('Insufficient successful models: 1/2 (minimum required: 2).');
+    expect(status).toBe(200);
   });
 
   test('0: one juror is still required, where a jury of no answers used to go on', async () => {

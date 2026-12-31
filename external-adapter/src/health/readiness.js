@@ -14,10 +14,10 @@
  *      those classes (@verdikta/common's class map) answer a small real request (the AI Node's POST
  *      /api/probe), asked every READINESS_MODEL_PROBE_SECONDS (300) while all answer and every
  *      READINESS_PROBE_SECONDS while one does not. A model costs a few tokens per probe.
- *      Not ready: every model of one provider in one of those classes is down (the provider is
- *      lost). One model missing among others of its provider is reported and stays ready: the AI
- *      Node goes on with the models that answer, down to its own minimum. READINESS_STRICT=1 makes
- *      any model down count.
+ *      Not ready: every model of one of those classes is down, so no answer is possible (owner
+ *      decision 2026-12-31). A model or a whole provider missing while another model of the class
+ *      answers is reported and stays ready: the AI Node goes on with the models that answer, down
+ *      to its own minimum (one, by default). READINESS_STRICT=1 makes any model down count.
  * A signal is lost after READINESS_FAILS (3) failures in a row and regained after
  * READINESS_RECOVERIES (3) successes in a row: each change of state costs the arbiter a freeze and a
  * transaction, so one slow answer must not cause it.
@@ -130,14 +130,7 @@ function createReadiness(options = {}) {
       const down = c.models.filter((k) => !models.get(k).sig.up);
       if (!down.length) continue;
       if (settings.strict) return `class ${c.id}: ${down.join(', ')} ${down.length === 1 ? 'does' : 'do'} not answer`;
-      const byProvider = new Map();
-      for (const k of c.models) {
-        const m = models.get(k);
-        const p = byProvider.get(m.provider) || { all: 0, down: 0 };
-        p.all += 1; if (!m.sig.up) p.down += 1;
-        byProvider.set(m.provider, p);
-      }
-      for (const [provider, p] of byProvider) if (p.down === p.all) return `class ${c.id}: no model of ${provider} answers`;
+      if (down.length === c.models.length) return `class ${c.id}: no model answers`;
     }
     return null;
   }

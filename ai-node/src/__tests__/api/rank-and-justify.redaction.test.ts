@@ -336,7 +336,7 @@ describe('HTTP 400: too few jurors answered', () => {
     expect(status).toBe(400);
     expectNothingOfTheProviders(body);
     expect(body).toEqual({
-      error: 'Insufficient successful models: 0/2 (minimum required: 2). Failures: '
+      error: 'Insufficient successful models: 0/2 (minimum required: 1). Failures: '
         + `OpenAI-gpt-4o (${REDACTED_398}); `
         + 'xAI-grok-4 ([xAI] HTTP 400: {"code":"Client specified an invalid argument","error":"Incorrect API key provided: <redacted>. '
         + 'You can obtain an API key from https://console.x.ai/<redacted>"})',

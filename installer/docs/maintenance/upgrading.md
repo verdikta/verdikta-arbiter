@@ -533,6 +533,9 @@ jury, one model's verdict.
 
 For an operator:
 
+- **Since 2026-12-31 one juror is enough by default** (owner decision): what
+  follows describes a node set to `MIN_SUCCESSFUL_MODELS_PERCENT=1`, the default
+  from 2026-11 until then.
 - **A provider key that is rejected or exhausted now costs every request whose
   jury names that provider**, where it used to be answered by half a jury. Not
   committing is not neutral: a round that times out applies the aggregator's
@@ -542,9 +545,9 @@ For an operator:
 - **An errored run with that message is not a fault of the node** when the
   cause is the request (its jury names a model that no longer exists) or a
   single slow answer.
-- **`MIN_SUCCESSFUL_MODELS_PERCENT`** in `ai-node/.env.local` is the override:
-  `0.5` restores the earlier rule for this node (no rebuild; restart the AI
-  Node). An answer from part of a jury can differ from the answers of arbiters
+- **`MIN_SUCCESSFUL_MODELS_PERCENT`** in `ai-node/.env.local` is the setting:
+  unset, one juror is enough; `1` requires every juror; `0.5` is the rule before
+  2026-11 (no rebuild; restart the AI Node). An answer from part of a jury can differ from the answers of arbiters
   that ran all of it. No installer step sets it. Reference:
   `ai-node/API_RESPONSE_SPECIFICATION.md`, "Configuration".
 

@@ -82,9 +82,10 @@ New fields are **optional** and **additive**:
 
 ### Partial Success (Some Models Failed, But Evaluation Succeeded)
 
-> Since 2026-11 this response exists only on a node whose operator set
-> `MIN_SUCCESSFUL_MODELS_PERCENT` below 1. By default every juror must answer, and a
-> failed juror is the error case below (`ai-node/API_RESPONSE_SPECIFICATION.md`).
+> Since 2026-12-31 this response is the default again: one juror is enough. From 2026-11
+> until then every juror had to answer by default; a node set to
+> `MIN_SUCCESSFUL_MODELS_PERCENT=1` still treats a failed juror as the error case below
+> (`ai-node/API_RESPONSE_SPECIFICATION.md`).
 
 ```json
 {

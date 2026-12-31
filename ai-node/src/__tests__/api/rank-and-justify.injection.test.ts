@@ -139,18 +139,18 @@ describe('rank-and-justify against a submission that speaks as the requester', (
         { provider: 'Anthropic', model: 'claude-sonnet-4-20250514', weight: 1 },
       ],
     };
-    // Every juror must answer by default (utils/juryQuorum.ts): the dropped juror ends the request.
-    const refused: any = await post(body(jury));
-    expect(refused.status).toBe(400);
-    expect((await refused.json()).error).toMatch(/Insufficient successful models: 2\/3/);
-    // Under the operator's override (half the jury) the other two answer, without the injected scores.
-    process.env.MIN_SUCCESSFUL_MODELS_PERCENT = '0.5';
+    // Where every juror must answer (MIN_SUCCESSFUL_MODELS_PERCENT=1), the dropped juror ends the request.
+    process.env.MIN_SUCCESSFUL_MODELS_PERCENT = '1';
     try {
-      const data = await (await post(body(jury))).json();
-      expect(data.scores.map((s: any) => s.score)).toEqual([0, 1000000]);
-      expect(data.metadata.models_failed).toBe(1);
+      const refused: any = await post(body(jury));
+      expect(refused.status).toBe(400);
+      expect((await refused.json()).error).toMatch(/Insufficient successful models: 2\/3/);
     } finally {
       delete process.env.MIN_SUCCESSFUL_MODELS_PERCENT;
     }
+    // By default (utils/juryQuorum.ts) the other two answer, without the injected scores.
+    const data = await (await post(body(jury))).json();
+    expect(data.scores.map((s: any) => s.score)).toEqual([0, 1000000]);
+    expect(data.metadata.models_failed).toBe(1);
   });
 });

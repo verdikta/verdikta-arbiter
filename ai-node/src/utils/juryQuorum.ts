@@ -1,23 +1,26 @@
 /**
  * How many of a request's jurors must answer before the arbiter answers at all.
  *
- * Every one of them, by default. Until 2026-11 the default was half: a two-model jury was
- * answered by one model when the other timed out, could not be parsed, or was refused by its
- * provider, and the arbiter committed that one model's scores as the jury's. In a month of
- * bounty records (20 October to 21 November 2026) 12 of 314 two-juror evaluations went that
- * way, and three of bounty 398's six: on its third submission two arbiters each ran a
- * different lone juror and rejected it for different reasons.
+ * One of them, by default (owner decision 2026-12-31): when some of a jury's models are down
+ * the arbiter answers with the ones that are available, and only a jury of no answers gives
+ * no answer. The arbiter stays useful through a provider's outage.
+ *
+ * The cost is known. From 2026-11 to 2026-12-31 the default was every juror, after a month of
+ * bounty records (20 October to 21 November 2026) in which 12 of 314 two-juror evaluations
+ * were answered by one model, and three of bounty 398's six: on its third submission two
+ * arbiters each ran a different lone juror and rejected it for different reasons. Before
+ * 2026-11 the default was half. An answer from part of a jury says so in its justification
+ * and its metadata (models_requested, models_successful, models_failed).
  *
  * Below the minimum the route answers 400. The External Adapter then returns an error in
- * commit mode and commits nothing, so the round is decided by the arbiters that ran the
- * whole jury, or by nobody. Code mode has always required every juror.
+ * commit mode and commits nothing. Code mode has always required every juror.
  *
- * MIN_SUCCESSFUL_MODELS_PERCENT is the operator's override: a share of the jurors, above 0
- * and at most 1. 0.5 is the rule before this one.
+ * MIN_SUCCESSFUL_MODELS_PERCENT is the operator's override: a share of the jurors, from 0
+ * (one juror) to 1 (every juror). 1 is the rule of 2026-11, 0.5 the one before it.
  */
 
-/** Every juror. */
-export const DEFAULT_MIN_SUCCESSFUL_MODELS_PERCENT = 1;
+/** One juror: requiredJurors never returns less. */
+export const DEFAULT_MIN_SUCCESSFUL_MODELS_PERCENT = 0;
 
 /**
  * The share of jurors that must answer, from MIN_SUCCESSFUL_MODELS_PERCENT.
@@ -32,7 +35,7 @@ export function minSuccessfulModelsPercent(raw: string | undefined): number {
   if (raw === undefined || raw.trim() === '') return DEFAULT_MIN_SUCCESSFUL_MODELS_PERCENT;
   const value = Number(raw);
   if (!Number.isFinite(value)) {
-    console.warn(`⚠️ MIN_SUCCESSFUL_MODELS_PERCENT is not a number; every juror is required`);
+    console.warn(`⚠️ MIN_SUCCESSFUL_MODELS_PERCENT is not a number; one juror is enough, as by default`);
     return DEFAULT_MIN_SUCCESSFUL_MODELS_PERCENT;
   }
   return Math.min(1, Math.max(0, value));

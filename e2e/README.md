@@ -484,8 +484,9 @@ reintroduced later, expect them to need periodic revalidation against the
 The example-frontend's default package broke another way: its jury names
 Anthropic's `claude-3-5-sonnet-20241022`, which the provider has retired
 (requests return 404), so that juror fails on every run. Until 2026-11 the round
-rested on the other juror; since every juror must answer
-(`ai-node/src/utils/juryQuorum.ts`) no arbiter commits to it at all. It is not
+rested on the other juror; where every juror must answer
+(`ai-node/src/utils/juryQuorum.ts`: the default from 2026-11 to 2026-12-31, now
+`MIN_SUCCESSFUL_MODELS_PERCENT=1`) no arbiter commits to it at all. It is not
 ours to re-pin, so it stays in `scenarios.json` as `manualOnly`, out of the
 [default set](#l4--live-testnet-acceptance), under the name of what it now
 shows: `incomplete-jury` ([Scenarios](#scenarios)). `canonical-vuln` covers the
@@ -542,8 +543,10 @@ Optional fields:
 `incomplete-jury` is manual-only: it is the example-frontend's default package,
 not the project's, and its jury is `gpt-4o` and a Claude model the provider has
 retired ([why it left the default set](#canonical-evidence-archive-project-owned)),
-so one of its two jurors fails on every run. An arbiter does not answer for a
-jury it did not run, so the scenario passes when nobody commits for 240 s and
+so one of its two jurors fails on every run. The scenario holds the every-juror
+rule: since 2026-12-31 an arbiter answers with the jurors that are available by
+default, so run it only against canaries set to `MIN_SUCCESSFUL_MODELS_PERCENT=1`.
+There an arbiter does not answer for a jury it did not run, so the scenario passes when nobody commits for 240 s and
 `canonical-vuln` then settles on the release the run names. Before that rule the
 canaries settled the same request on `gpt-4o`'s scores alone (run 574,
 2026-11-24, release `cb3b46ea`: both records say `JURORS (1 of 2 answered; the
@@ -557,7 +560,7 @@ gh workflow run e2e.yml --ref main -f run_l4=true -f class_id=5555 \
 
 It leaves its round unfinalized, and prints the `finalizeEvaluationTimeout` call
 that would close it: a finalize costs the polled canaries reputation, which is
-their owner's call. A canary whose operator set `MIN_SUCCESSFUL_MODELS_PERCENT`
+their owner's call. A canary with `MIN_SUCCESSFUL_MODELS_PERCENT` unset or
 below 1 commits, and fails it.
 
 `bounty-171-replay` is manual-only too: it replays mainnet bounty 171 (issue #81),

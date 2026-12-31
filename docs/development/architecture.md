@@ -261,10 +261,11 @@ graph LR
 
 ### Multi-Model Deliberation
 
-The panel runs **in parallel** with per-model timeouts. Every juror must answer:
-if one fails, the request fails with HTTP 400 and the arbiter commits nothing
-(`ai-node/src/utils/juryQuorum.ts`). An operator can lower the share of jurors
-required with `MIN_SUCCESSFUL_MODELS_PERCENT` (default 1); failed models are then
+The panel runs **in parallel** with per-model timeouts. One juror is enough (owner
+decision 2026-12-31): the arbiter answers with the models that are available, and only
+when none answers does the request fail with HTTP 400 and the arbiter commit nothing
+(`ai-node/src/utils/juryQuorum.ts`). An operator can raise the share of jurors
+required with `MIN_SUCCESSFUL_MODELS_PERCENT` (default 0; 1 is every juror); failed models are
 excluded from score aggregation and named in the justification's result record.
 Successful decision vectors are combined with a weighted average
 that sums to 1,000,000. A separate `JUSTIFIER_MODEL` then writes the final
@@ -521,9 +522,10 @@ round ended is not scored.
 
 The model signal is off until `READINESS_CLASSES` is set (for example `128,131`: the classes the
 arbiter is registered in; the models come from `@verdikta/common`'s class map). The arbiter is not
-ready when every model of one provider in one of those classes is down. One model missing among
-others of its provider is reported and stays ready, since the AI Node goes on with the models that
-answer, down to its own minimum; `READINESS_STRICT=1` makes any model down count. Between full
+ready when every model of one of those classes is down, since no answer is then possible (owner
+decision 2026-12-31). A model or a whole provider missing while another model of the class answers
+is reported and stays ready, since the AI Node goes on with the models that answer, down to its own
+minimum (one, by default); `READINESS_STRICT=1` makes any model down count. Between full
 probes, the providers with a model down are probed at every tick, so an outage is followed closely
 and a recovery is seen soon.
 

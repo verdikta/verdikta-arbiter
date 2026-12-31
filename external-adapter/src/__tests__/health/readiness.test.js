@@ -89,23 +89,25 @@ describe('the model signal (READINESS_CLASSES)', () => {
     expect(t.probes.slice(3, 6)).toEqual([['openai:a', 'openai:b'], ['openai:a', 'openai:b'], ['openai:a', 'openai:b']]);
   });
 
-  it('one model missing among others of its provider stays ready; a provider with none left does not', async () => {
+  it('models missing while another of the class answers stay ready, a whole provider too; a class with none left does not', async () => {
     const { r, t, ticks, logs } = setup();
     t.down.add('openai:a');
     await ticks(4);
     expect(r.status().ready).toBe(true);
     expect(r.describe().modelsDown).toEqual([{ model: 'openai:a', error: 'gone' }]);
     expect(logs.some(([, m]) => /openai:a does not answer \(gone\)/.test(m))).toBe(true);
+    // a whole provider gone: the other provider's model still answers
     t.down.add('openai:b');
     await ticks(3);
-    expect(r.status()).toMatchObject({ ready: false, reason: 'class 128: no model of openai answers' });
+    expect(r.status().ready).toBe(true);
+    expect(r.describe().modelsDown.map((m) => m.model)).toEqual(['openai:a', 'openai:b']);
+    // no model of the class left: no answer is possible
+    t.down.add('anthropic:c');
+    await ticks(13);                                        // found at the next full probe, then three failures
+    expect(r.status()).toMatchObject({ ready: false, reason: 'class 128: no model answers' });
     t.down.delete('openai:b');
     await ticks(3);
     expect(r.status().ready).toBe(true);
-    // the only model of a provider
-    t.down.add('anthropic:c');
-    await ticks(3);
-    expect(r.status().reason).toBe('class 128: no model of anthropic answers');
   });
 
   it('READINESS_STRICT=1: any model down is not ready', async () => {
@@ -215,7 +217,7 @@ describe('the pause handler', () => {
     expect(await ask(true, false)).toEqual({ act: false, reason: 'paused by the owner' });   // never the owner's
     expect(await ask(true, true)).toEqual({ act: true, paused: false });
     s.now += 60_000;
-    s.state = { ready: false, enabled: true, reason: 'class 128: no model of openai answers' };
+    s.state = { ready: false, enabled: true, reason: 'class 128: no model answers' };
     expect(await ask(false, false)).toEqual({ act: true, paused: true });
     expect(await ask(true, true)).toEqual({ act: false, reason: 'already paused' });
     expect(await ask(true, false)).toEqual({ act: false, reason: 'already paused' });

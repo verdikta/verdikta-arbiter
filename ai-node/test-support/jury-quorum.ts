@@ -1,7 +1,7 @@
 /**
- * The operator's override that lets the arbiter answer with part of its jury
- * (src/utils/juryQuorum.ts). By default every juror must answer, so a test of what a
- * response says about a juror that failed has to turn the override on.
+ * The operator's setting for how much of its jury must answer (src/utils/juryQuorum.ts).
+ * By default one juror is enough; a test sets a share here to hold a rule whatever the
+ * default is ('1' for every juror).
  */
 
 const NAME = 'MIN_SUCCESSFUL_MODELS_PERCENT';
