@@ -255,7 +255,7 @@ arbiter is one job: its key is `keyOf(oracle, jobId)` = `keccak256(abi.encodePac
   that round (`OutcomeSkippedFrozen`) unless it committed in it: a commit proves it was up.
 - **Exit:** `requestExit(key)` (selection stops at once; `AlreadyExiting` on a second call), then
   `completeExit(key)` once `getArbiter(key).exitAt` has passed (`StillBonded` before; `Blocked` while
-  blocked). `unbondingPeriod()` is 2 days by default, never below `MIN_UNBONDING` (2 days). The stake
+  blocked). `unbondingPeriod()` is 2 days by default, never below one day plus the keeper's `maxRound()` (the longest round, 1 day by default, owner-set). The stake
   goes to the operator's `owner()`, and the key's class slots are freed. A frozen arbiter can exit.
   `unregister-oracle-cl.js` does whichever step is due.
 - **Selection:** from the class list as of the request block, by a seeded random walk (shortlist 60,
