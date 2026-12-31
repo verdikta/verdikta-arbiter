@@ -259,7 +259,7 @@ arbiter is one job: its key is `keyOf(oracle, jobId)` = `keccak256(abi.encodePac
   goes to the operator's `owner()`, and the key's class slots are freed. A frozen arbiter can exit.
   `unregister-oracle-cl.js` does whichever step is due.
 - **Selection:** from the class list as of the request block, by a seeded random walk (shortlist 60,
-  `maxScan` 400), weighted by reputation (`alpha` blends quality and timeliness) and fee. Eligible: registered,
+  `maxScan` 350), weighted by reputation (`alpha` blends quality and timeliness) and fee. Eligible: registered,
   not paused/banned/exiting/under-staked/blocked/frozen, posted fee <= the request's ceiling. Every
   juror and `liveRandom` (3) other shortlisted arbiters get a health call. **A thin pool repeats
   arbiters:** with m < K eligible, slot k holds pick k mod m, and a repeated arbiter answers, is paid
