@@ -20,6 +20,38 @@ problem() {
     PROBLEMS=$((PROBLEMS + 1))
 }
 
+# justifier_answer KEY VALUE: a choice of this release's menu or Provider:model, and not a model
+# its provider retired (installer/util/justifier-models.json, beside this script's directory in
+# a checkout and in an install). Until 2026-12-29 the install took the numbers 1 to 10 and
+# nothing else, and 1 was a retired model. Without the list or python3 only the shape is checked.
+# A retired model's message says exactly what to change: an answers file written for an earlier
+# release can name one, and the run ends here (exit 65) before anything is stopped or installed.
+# A choice number is a position in THIS release's list, which is not the list of the release the
+# file was written for: what a number stands for now is said, on every run.
+justifier_answer() {
+    local key="$1" value="$2" otherwise="${3:-}" tool picked name use
+    [ -n "$otherwise" ] || otherwise="leave $key out for the default of this release"
+    tool="$(cd "$(dirname "${BASH_SOURCE[0]}")/../util" 2>/dev/null && pwd)/justifier-models.py"
+    if [ -f "$tool" ] && command -v python3 >/dev/null 2>&1; then
+        if picked="$(python3 "$tool" resolve "$value" 2>&1)"; then
+            name="$(printf '%s' "$picked" | cut -f1,2 | tr '\t' ':')"
+            case "$picked" in
+                *$'\t'retired)
+                    use="$(python3 "$tool" retired "$name" 2>/dev/null | cut -f2)"
+                    problem "$key='$value' names a model its provider has retired ($name): the justifier would be refused on every request. Set $key=\"${use:-a model of installer/util/justifier-models.json}\"${use:+ (what this release offers in its place)}, or $otherwise" ;;
+                *)
+                    if [[ "$value" =~ ^[0-9]+$ ]]; then
+                        echo "Note: $key=$value is $name in this release. A number is a position in this release's list (installer/util/justifier-models.json), and the list changes between releases: write $key=\"$name\" to keep that model whatever the release." >&2
+                    fi ;;
+            esac
+        else
+            problem "$key: $picked"
+        fi
+    elif ! [[ "$value" =~ ^[0-9]+$ ]] && ! [[ "$value" =~ ^[A-Za-z][A-Za-z\ -]*:[A-Za-z0-9][A-Za-z0-9._:/-]*$ ]]; then
+        problem "$key must be a menu number or Provider:model"
+    fi
+}
+
 is_yes_no() {
     case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
         y|yes|true|1|n|no|false|0|"") return 0 ;;
@@ -114,8 +146,8 @@ if [ "$MODE" = "install" ]; then
         problem "VA_ARBITER_COUNT='$VA_ARBITER_COUNT' must be 1-10"
     fi
 
-    if [ -n "${VA_JUSTIFICATION_MODEL:-}" ] && ! [[ "$VA_JUSTIFICATION_MODEL" =~ ^([1-9]|10)$ ]]; then
-        problem "VA_JUSTIFICATION_MODEL='$VA_JUSTIFICATION_MODEL' must be a menu number 1-10"
+    if [ -n "${VA_JUSTIFICATION_MODEL:-}" ]; then
+        justifier_answer VA_JUSTIFICATION_MODEL "$VA_JUSTIFICATION_MODEL"
     fi
 
     case "${VA_LOG_LEVEL:-}" in
@@ -155,6 +187,12 @@ else
     fi
     if is_yes "${VA_UPGRADE_UPDATE_JUSTIFIER:-}" && [ -z "${VA_JUSTIFIER_MODEL:-}" ]; then
         problem "VA_UPGRADE_UPDATE_JUSTIFIER=y needs VA_JUSTIFIER_MODEL (Provider:model)"
+    fi
+    if is_yes "${VA_UPGRADE_UPDATE_JUSTIFIER:-}" && [ -n "${VA_JUSTIFIER_MODEL:-}" ]; then
+        case "$VA_JUSTIFIER_MODEL" in
+            *:*) justifier_answer VA_JUSTIFIER_MODEL "$VA_JUSTIFIER_MODEL" "set VA_UPGRADE_UPDATE_JUSTIFIER=n to upgrade with the model the node has" ;;
+            *)   problem "VA_JUSTIFIER_MODEL must be Provider:model" ;;
+        esac
     fi
     if is_yes "${VA_UPGRADE_UPDATE_RPC:-}" && [ -z "${VA_RPC_HTTP_URLS:-}" ] && [ -z "${VA_INFURA_API_KEY:-}" ]; then
         problem "VA_UPGRADE_UPDATE_RPC=y needs VA_RPC_HTTP_URLS + VA_RPC_WS_URLS, or VA_INFURA_API_KEY"

@@ -56,6 +56,16 @@ cd verdikta-arbiter && git pull
 * Piping answers into an interactive run (`printf 'y\n' | ./bin/install.sh`)
   still works, and exhausting stdin now aborts with a clear message instead of
   spinning on a yes/no loop.
+* The log of an unattended run holds no address. Each question is written to
+  it with its answer, a secret as `(provided, N chars)`. An answer that is an
+  address (the RPC lists, a webhook) is written the same way, because a
+  provider's key is part of an RPC address, and the addresses in a question's
+  own text (the upgrade shows the node's current lists as defaults) are
+  written as `(address hidden)`. An endpoint that fails the connectivity check
+  is named by its host.
+* Node.js is installed in step 2, through nvm, and is on `PATH` for every later
+  step: `install.sh` loads it once (`installer/lib/node-env.sh`). A server that
+  has never had nvm needs nothing prepared.
 
 ## Answer keys
 
@@ -72,7 +82,8 @@ The keys that matter most:
 | `VA_INSTALL_DIR` | Installation directory | `~/verdikta-arbiter-node` |
 | `VA_OPENAI_API_KEY`, `VA_ANTHROPIC_API_KEY`, `VA_HYPERBOLIC_API_KEY`, `VA_XAI_API_KEY`, `VA_OPENROUTER_API_KEY` | Provider keys (blank = skip) | blank |
 | `VA_PINATA_JWT` | Pinata JWT for IPFS uploads | blank |
-| `VA_JUSTIFICATION_MODEL` | Menu number 1-10 | recommended for your keys |
+| `VA_JUSTIFICATION_MODEL` | `Provider:model` (for example `OpenAI:gpt-6-luna`), or a choice number of this release's list. **Write the name**: a number is a position in this release's list, and the list changes between releases (in December 2026 the numbers 1 to 5, 7 and 8 came to mean other models; an Ollama model a number now stands for is not pulled on a host prepared for the old one). The answer check prints what a number stands for. The list is `installer/util/justifier-models.json`: `python3 installer/util/justifier-models.py menu` prints it. A model the list knows as retired by its provider is refused before anything is installed, with the model to name in its place | the first listed model one of your keys serves |
+| `VA_UPGRADE_UPDATE_JUSTIFIER`, `VA_JUSTIFIER_MODEL` | (upgrade) `y` and `Provider:model`: the upgrade changes the node's justifier through `update-justifier-model.sh`, which writes every copy of the choice, before anything is stopped; the upgrade's restart applies it. A model that cannot be set (no key serves it, Ollama is not running) ends the run there with `JUSTIFIER UPDATE FAILED`, exit 1, nothing changed. A retired model named here is refused by the answer check (exit 65) with the model to name in its place. Every upgrade, whatever its answers, says `JUSTIFIER MODEL RETIRED` when the node's model is one its provider retired, and repeats it on its last lines | `n` |
 | `VA_ARBITER_COUNT` | Jobs to create (1-10) | `1` |
 | `VA_REGISTER_ORACLE` / `VA_AGGREGATOR_ADDRESS` / `VA_CLASS_IDS` | Dispatcher registration (v2: `registerArbiter`, stakes `stakeRequirement()` wVDKA per job; 1 to 5 classes) | `n` / — / `128` |
 | `VA_ORACLE_FEE_ETH` | The fee each job posts, in ETH; at most the aggregator's `maxOracleFee()` (0.0004 by default) | `0.00002` |
@@ -119,6 +130,80 @@ The operator tools copied into the install root accept the same flags:
 | `1` | A step failed (see the log) |
 | `3` | `upgrade-arbiter.sh` only: the upgrade itself completed (services restarted, previous job specs preserved) but the job reconfiguration you asked for was cancelled or failed — the last line starts with `RECONFIGURE FAILED:` and says what happened and what to do (usually: run the same count change again). Also when the longer job limits did not land or could not be measured (`JOB TIMEOUTS FAILED:`), or a job regeneration stopped part way (`JOB REGENERATION FAILED:`) |
 | `65` | An unattended answer is missing or was rejected; nothing further was run |
+
+## The justifier model
+
+The justifier writes the final justification of every request, and a
+code-review claim has no result without it. The models a release offers are in
+`installer/util/justifier-models.json`, with the ones known to be retired by
+their provider; the install, the upgrade, `update-justifier-model.sh` and the
+doctor's `ai.justifier_model` all read that file. None of them calls a
+provider. To ask the provider about the model the node is configured with, once
+the services run:
+
+```bash
+~/verdikta-arbiter-node/justifier-check.sh          # JUSTIFIER PASS | FAIL | UNKNOWN, exit 0 | 1 | 2
+```
+
+It sends one short question through the running AI Node (a few tokens of your
+provider credit) and says in its own words why a call failed; the provider's
+message stays in the AI Node's log. Run it before you register a node, and
+after a change of the model or of a provider key. It judges the node it is
+installed in (or the install at `~/verdikta-arbiter-node`), never a checkout's
+own `ai-node/.env.local`; `--install-dir` names another.
+
+To change the model of a node that runs:
+
+```bash
+~/verdikta-arbiter-node/update-justifier-model.sh --model "OpenAI:gpt-6-luna"
+```
+
+The tool refuses a retired model and a name that is not a model name, writes
+the four places the installer keeps the choice in (each through a temporary
+file and a rename, so a full disk cannot leave one of them empty), and
+restarts the AI Node. An upgrade says so when the node's model is a retired
+one and changes it only on your answer (`VA_UPGRADE_UPDATE_JUSTIFIER`, above).
+
+## If an install stops part way
+
+A second `install.sh` run starts again from step 1. It removes
+`installer/.contracts` and step 7 deploys a new operator contract; the first
+one stays on chain with nothing registered on it and nothing owed, so what is
+lost is its deployment gas. With containers left by the first run the second
+needs `VA_DOCKER_REMOVE_EXISTING="y"`, or it stops at step 5.
+
+There is no option that resumes at the step that failed. `--resume-registration`
+skips steps 1 to 8: it needs `installer/.env` and `installer/.contracts`, runs
+step 9 and the post-installation steps, and leaves out the two that only a full
+run offers, the funding of the Chainlink keys and the code-review sandbox. So an
+install that failed at step 8 (jobs and bridges), with the cause fixed, can be
+finished on the contract step 7 deployed:
+
+```bash
+cd ~/verdikta-arbiter                                    # the checkout the install ran from
+set -a; . ~/arbiter-answers.env; set +a                  # the same answers
+VERDIKTA_UNATTENDED=1 bash installer/bin/configure-node.sh            # step 8
+installer/bin/install.sh --answers ~/arbiter-answers.env --resume-registration
+~/verdikta-arbiter-node/fund-chainlink-keys.sh           # what the full run would have offered
+~/verdikta-arbiter-node/code-review-sandbox.sh enable    # only for a node that judges stake claims
+```
+
+If the cause was in the release itself, bring the checkout to a release that has the fix first
+(`git fetch` and `git checkout`: `installer/.env`, `installer/.contracts` and
+`installer/.api_keys` are not tracked and stay). A failure before step 7 has deployed nothing:
+run the install again.
+
+These steps were run once, in a container (2026-12-29): an install that had ended at step 8 with
+`node: command not found` was finished this way on its first operator contract.
+
+They are for an install that never finished. On a node that already runs, `--resume-registration`
+keeps the node's own `ai-node/.env.local` and `external-adapter/.env` (its live settings; the
+checkout's are what they were on the day of the install), and `configure-node.sh` run by hand from
+the checkout makes jobs that send the CHECKOUT's adapter token. Where the node's token is another
+one (a node whose tokens an upgrade created has it in the install only), the adapter refuses those
+jobs. The resume says so when the two differ; `node ~/verdikta-arbiter-node/job-template.cjs check
+--install-dir ~/verdikta-arbiter-node`, and `apply` where it reports a stale job, gives the live
+jobs the adapter's own token under their own ids.
 
 ## Running over SSH
 

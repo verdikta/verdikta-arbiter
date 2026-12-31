@@ -907,80 +907,83 @@ EOL
         echo -e "${YELLOW}  After installing the EA, run: $TARGET_DIR/update-pinata-key.sh${NC}"
     fi
 
-    # ──────────────────────────────────────────────────────────────────────
-    # JUSTIFIER_MODEL — the AI Node's final-justification model. Previously
-    # not touched by the upgrade flow at all, so operators who picked the
-    # wrong value at install time (commonly: an Ollama model on a host
-    # without a running Ollama daemon) had no supported way to fix it
-    # through this script.
-    # ──────────────────────────────────────────────────────────────────────
-    AI_NODE_ENV_LOCAL="$TARGET_DIR/ai-node/.env.local"
-    CURRENT_JUSTIFIER=""
-    if [ -f "$AI_NODE_ENV_LOCAL" ] && grep -q '^JUSTIFIER_MODEL=' "$AI_NODE_ENV_LOCAL"; then
-        CURRENT_JUSTIFIER=$(grep '^JUSTIFIER_MODEL=' "$AI_NODE_ENV_LOCAL" | head -1 | cut -d= -f2- | tr -d '"' | tr -d "'")
-    fi
-    echo ""
-    echo -e "${BLUE}AI Node Justifier Model${NC}"
-    echo -e "${YELLOW}The justifier produces the final consolidated explanation for each${NC}"
-    echo -e "${YELLOW}arbitration. Format: Provider:model-name (case-insensitive provider).${NC}"
-    echo -e "${YELLOW}Accepted providers: OpenAI, Anthropic, xAI, Hyperbolic, Open-source (Ollama).${NC}"
-    echo -e "${YELLOW}Ollama is local-only — picking it without a running Ollama daemon breaks${NC}"
-    echo -e "${YELLOW}every reveal. For OpenRouter-only operators, OpenAI:gpt-5-nano-2025-08-07${NC}"
-    echo -e "${YELLOW}is a sensible lightweight default.${NC}"
-    if [ -n "$CURRENT_JUSTIFIER" ]; then
-        echo -e "${BLUE}Current JUSTIFIER_MODEL: $CURRENT_JUSTIFIER${NC}"
-    else
-        echo -e "${BLUE}Current JUSTIFIER_MODEL: (not set)${NC}"
-    fi
-
-    NEW_JUSTIFIER=""
-    if ask_yes_no "Update JUSTIFIER_MODEL now?" "n" VA_UPGRADE_UPDATE_JUSTIFIER; then
-        prompt_value "Enter new JUSTIFIER_MODEL (blank to keep current): " NEW_JUSTIFIER VA_JUSTIFIER_MODEL
-        if [ -n "$NEW_JUSTIFIER" ]; then
-            # Validate basic shape
-            if [[ "$NEW_JUSTIFIER" != *:* ]]; then
-                echo -e "${RED}Invalid value: missing ':' separator. Skipping JUSTIFIER_MODEL update.${NC}"
-            else
-                _prov=$(echo "${NEW_JUSTIFIER%%:*}" | tr '[:upper:]' '[:lower:]')
-                case "$_prov" in
-                    openai|anthropic|xai|grok|hyperbolic|"hyperbolic api"|ollama|open-source)
-                        if [ -f "$AI_NODE_ENV_LOCAL" ]; then
-                            if grep -q '^JUSTIFIER_MODEL=' "$AI_NODE_ENV_LOCAL"; then
-                                sed -i.bak "s|^JUSTIFIER_MODEL=.*|JUSTIFIER_MODEL=${NEW_JUSTIFIER}|" "$AI_NODE_ENV_LOCAL"
-                            else
-                                printf '\nJUSTIFIER_MODEL=%s\n' "${NEW_JUSTIFIER}" >> "$AI_NODE_ENV_LOCAL"
-                            fi
-                            echo -e "${GREEN}JUSTIFIER_MODEL set to: $NEW_JUSTIFIER${NC}"
-                            echo -e "${BLUE}If the AI Node is currently running, restart it to pick up the change:${NC}"
-                            echo -e "${BLUE}  $TARGET_DIR/ai-node/stop.sh && $TARGET_DIR/ai-node/start.sh${NC}"
-                            # Ollama-without-daemon foot-gun warning
-                            if [ "$_prov" = "ollama" ] || [ "$_prov" = "open-source" ]; then
-                                if ! curl -fsS --max-time 3 http://localhost:11434/api/tags >/dev/null 2>&1; then
-                                    echo -e "${YELLOW}⚠ You selected an Ollama justifier but no Ollama daemon is running on localhost:11434.${NC}"
-                                    echo -e "${YELLOW}  Ollama is LOCAL-ONLY — never routed via OpenRouter. Without Ollama${NC}"
-                                    echo -e "${YELLOW}  running + the model pulled, every reveal will fail. Either start${NC}"
-                                    echo -e "${YELLOW}  Ollama and 'ollama pull ${NEW_JUSTIFIER#*:}', or pick a non-Ollama${NC}"
-                                    echo -e "${YELLOW}  class (e.g. OpenAI:gpt-5-nano-2025-08-07).${NC}"
-                                fi
-                            fi
-                        else
-                            echo -e "${YELLOW}⚠ ai-node/.env.local not found at $AI_NODE_ENV_LOCAL${NC}"
-                            echo -e "${YELLOW}  Save the JUSTIFIER_MODEL value for later and re-run after the AI Node is installed:${NC}"
-                            echo -e "${YELLOW}  $TARGET_DIR/update-justifier-model.sh --model \"$NEW_JUSTIFIER\"${NC}"
-                        fi
-                        ;;
-                    *)
-                        echo -e "${RED}Unknown provider class '${NEW_JUSTIFIER%%:*}'. Skipping update.${NC}"
-                        echo -e "${YELLOW}Accepted: OpenAI, Anthropic, xAI, Hyperbolic, Open-source/Ollama${NC}"
-                        ;;
-                esac
-            fi
-        else
-            echo -e "${BLUE}Keeping existing JUSTIFIER_MODEL.${NC}"
-        fi
-    fi
+    API_KEYS_REVIEWED=1
 else
     echo -e "${BLUE}Skipping API key configuration. Existing keys will be preserved.${NC}"
+fi
+
+# ──────────────────────────────────────────────────────────────────────
+# JUSTIFIER_MODEL — the AI Node's final-justification model.
+#
+# Said in EVERY upgrade, whatever the key review above was answered with. Until 2026-12-30
+# these lines stood inside that review, whose default is no and which an unattended upgrade
+# may not answer yes to: a node with a model its provider had retired was upgraded without a
+# word, and VA_UPGRADE_UPDATE_JUSTIFIER=y with VA_JUSTIFIER_MODEL passed the answer check and
+# was never applied (review). A model its provider retired answers nothing: no justification
+# is written and every code-review claim fails at the justifier.
+#
+# The node's setting is the operator's, so it is changed only on an answer:
+#   VA_UPGRADE_UPDATE_JUSTIFIER=y, and VA_JUSTIFIER_MODEL naming the model (unattended), or
+#   yes at the question, which is asked when the model is retired or the keys were reviewed.
+# The change is made by this release's update-justifier-model.sh, the one tool that writes
+# every place the installer keeps the choice in. Nothing is restarted here: the upgrade's own
+# restart applies it.
+# ──────────────────────────────────────────────────────────────────────
+AI_NODE_ENV_LOCAL="$TARGET_DIR/ai-node/.env.local"
+CURRENT_JUSTIFIER=""
+if [ -f "$AI_NODE_ENV_LOCAL" ] && grep -q '^JUSTIFIER_MODEL=' "$AI_NODE_ENV_LOCAL"; then
+    CURRENT_JUSTIFIER=$(grep '^JUSTIFIER_MODEL=' "$AI_NODE_ENV_LOCAL" | head -1 | cut -d= -f2- | tr -d '"' | tr -d "'")
+fi
+echo ""
+echo -e "${BLUE}AI Node Justifier Model${NC}"
+if [ -n "$CURRENT_JUSTIFIER" ]; then
+    echo -e "${BLUE}Current JUSTIFIER_MODEL: $CURRENT_JUSTIFIER${NC}"
+else
+    echo -e "${BLUE}Current JUSTIFIER_MODEL: (not set)${NC}"
+fi
+# Repeated near the upgrade's last line while it still holds.
+JUSTIFIER_RETIRED_NOTE=""
+JUSTIFIER_RETIRED_USE=""
+if [ -n "$CURRENT_JUSTIFIER" ] && JUSTIFIER_RETIRED="$(python3 "$UTIL_DIR/justifier-models.py" retired "$CURRENT_JUSTIFIER" 2>/dev/null)"; then
+    JUSTIFIER_RETIRED_USE="$(printf '%s' "$JUSTIFIER_RETIRED" | cut -f2)"
+    JUSTIFIER_RETIRED_NOTE="JUSTIFIER MODEL RETIRED: $CURRENT_JUSTIFIER was retired by its provider (since $(printf '%s' "$JUSTIFIER_RETIRED" | cut -f1)). This node writes no justification and fails every code-review claim until it is changed${JUSTIFIER_RETIRED_USE:+ (this release offers $JUSTIFIER_RETIRED_USE)}."
+    echo -e "${RED}${JUSTIFIER_RETIRED_NOTE}${NC}"
+    echo -e "${RED}To change it: answer yes below, or VA_UPGRADE_UPDATE_JUSTIFIER=y with VA_JUSTIFIER_MODEL=\"${JUSTIFIER_RETIRED_USE:-Provider:model}\" in an unattended upgrade, or afterwards: $TARGET_DIR/update-justifier-model.sh --model \"${JUSTIFIER_RETIRED_USE:-Provider:model}\"${NC}"
+fi
+
+JUSTIFIER_CHANGED=0
+if unattended_mode || [ "${API_KEYS_REVIEWED:-0}" = "1" ] || [ -n "$JUSTIFIER_RETIRED_NOTE" ]; then
+    if ! unattended_mode; then
+        echo -e "${YELLOW}The justifier writes the final explanation of each arbitration. Format: Provider:model-name.${NC}"
+        echo -e "${YELLOW}The models this release offers: python3 $UTIL_DIR/justifier-models.py menu${NC}"
+        echo -e "${YELLOW}Ollama is local-only: without a running Ollama daemon that has the model, every reveal fails.${NC}"
+    fi
+    if ask_yes_no "Update JUSTIFIER_MODEL now?" "n" VA_UPGRADE_UPDATE_JUSTIFIER; then
+        NEW_JUSTIFIER=""
+        prompt_value "Enter new JUSTIFIER_MODEL (Provider:model, blank to keep current): " NEW_JUSTIFIER VA_JUSTIFIER_MODEL
+        if [ -z "$NEW_JUSTIFIER" ]; then
+            echo -e "${BLUE}Keeping existing JUSTIFIER_MODEL.${NC}"
+        else
+            # The tool holds every rule (the name, the provider, a retired model, a key that serves
+            # it, Ollama without its daemon) and says which one a value breaks. Read with `|| rc`:
+            # a failing plain command here would fire the ERR trap.
+            JUSTIFIER_SET_RC=0
+            bash "$UTIL_DIR/update-justifier-model.sh" --model "$NEW_JUSTIFIER" --install-dir "$TARGET_DIR" --no-restart </dev/null || JUSTIFIER_SET_RC=$?
+            if [ "$JUSTIFIER_SET_RC" -eq 0 ]; then
+                JUSTIFIER_CHANGED=1
+                JUSTIFIER_RETIRED_NOTE=""
+                echo -e "${GREEN}JUSTIFIER_MODEL set to: $NEW_JUSTIFIER (the restart at the end of this upgrade applies it)${NC}"
+            elif unattended_mode; then
+                # An answers file asked for a model that cannot be set: said before anything is stopped.
+                echo -e "${RED}JUSTIFIER UPDATE FAILED: update-justifier-model.sh did not set VA_JUSTIFIER_MODEL (exit $JUSTIFIER_SET_RC; its lines above say why).${NC}"
+                echo -e "${RED}Correct VA_JUSTIFIER_MODEL, or set VA_UPGRADE_UPDATE_JUSTIFIER=n to upgrade with the model the node has.${NC}"
+                echo -e "${YELLOW}Nothing was changed, and the arbiter was not stopped.${NC}"
+                exit 1
+            else
+                echo -e "${YELLOW}The justifier model was not changed (the lines above say why). The upgrade goes on with ${CURRENT_JUSTIFIER:-the setting the node has}.${NC}"
+            fi
+        fi
+    fi
 fi
 
 echo
@@ -1270,13 +1273,13 @@ IFS=';' read -r -a WS_URL_ARRAY <<< "$RPC_WS_URLS"
 FAILED_RPC_CHECKS=""
 for url in "${HTTP_URL_ARRAY[@]}"; do
     if ! check_rpc_url "$url" "http"; then
-        FAILED_RPC_CHECKS="${FAILED_RPC_CHECKS}\n  HTTP: $url"
+        FAILED_RPC_CHECKS="${FAILED_RPC_CHECKS}\n  HTTP: $(log_url "$url")"
     fi
 done
 
 for url in "${WS_URL_ARRAY[@]}"; do
     if ! check_rpc_url "$url" "ws"; then
-        FAILED_RPC_CHECKS="${FAILED_RPC_CHECKS}\n  WS:   $url"
+        FAILED_RPC_CHECKS="${FAILED_RPC_CHECKS}\n  WS:   $(log_url "$url")"
     fi
 done
 
@@ -1401,6 +1404,13 @@ echo
 
 if ! ask_yes_no "Do you want to proceed with the upgrade?" "y" VA_UPGRADE_PROCEED; then
     echo -e "${YELLOW}Upgrade cancelled by user.${NC}"
+    if [ "${JUSTIFIER_CHANGED:-0}" = "1" ]; then
+        echo -e "${YELLOW}The justifier model was changed in the node's settings above, and nothing was restarted. To apply it:${NC}"
+        echo -e "${YELLOW}  $TARGET_DIR/ai-node/stop.sh && $TARGET_DIR/ai-node/start.sh${NC}"
+    fi
+    if [ -n "${JUSTIFIER_RETIRED_NOTE:-}" ]; then
+        echo -e "${RED}${JUSTIFIER_RETIRED_NOTE}${NC}"
+    fi
     exit 0
 fi
 
@@ -2177,6 +2187,9 @@ for _util in \
     host-check.sh \
     class-listing.js \
     class-listing.json \
+    justifier-models.py \
+    justifier-models.json \
+    justifier-check.sh \
     apply-chainlink-loopback.sh; do
     if [ -f "$UTIL_DIR/$_util" ]; then
         cp "$UTIL_DIR/$_util" "$TARGET_DIR/$_util"
@@ -3731,6 +3744,16 @@ if [ -n "${CREDENTIAL_FILES_NOTE:-}" ]; then
     echo
     echo -e "${YELLOW}${CREDENTIAL_FILES_NOTE}${NC}"
     echo -e "${YELLOW}The doctor repeats this (sec.credential_files): $TARGET_DIR/arbiter-doctor.sh${NC}"
+fi
+
+# A justifier model its provider retired, and not changed in this upgrade: the upgrade is done,
+# the node answers text requests without a justification and fails every code-review claim, and
+# the operator must not learn it from lines that scrolled past an hour ago. Not a failure of the
+# upgrade (its exit code stays): the doctor's ai.justifier_model fails on it until it is changed.
+if [ -n "${JUSTIFIER_RETIRED_NOTE:-}" ]; then
+    echo
+    echo -e "${RED}${JUSTIFIER_RETIRED_NOTE}${NC}"
+    echo -e "${RED}Change it: $TARGET_DIR/update-justifier-model.sh --model \"${JUSTIFIER_RETIRED_USE:-Provider:model}\"${NC}"
 fi
 
 # Job timeouts that were asked for and did not land, and a job regeneration that

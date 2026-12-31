@@ -216,12 +216,23 @@ disabled_plugins = ["io.containerd.grpc.v1.cri"]
 EOF
 }
 
-# Fixed means allocated, and a loop device passes discards on as holes in its file: fstrim.timer
-# would make the image sparse, and its writes would then spend the root filesystem. So the device
-# takes no discard, and each start allocates whatever is missing. Either failing fails the start, and
-# BindsTo keeps its daemons down: an image with holes, or one a trim can make holes in, would spend
-# the root filesystem. A start that fails leaves nothing mounted (systemd skips ExecStop then, not
-# ExecStopPost), and the allocation is checked mounted or not. The doctor measures the result too.
+# Fixed means allocated, and a loop device passes discards on as holes in its file: a trim of the
+# mount would make the image sparse, and its writes would then spend the root filesystem. So the
+# device is told to take no discard, and each start allocates whatever is missing. Either failing
+# fails the start, and BindsTo keeps its daemons down. A start that fails leaves nothing mounted
+# (systemd skips ExecStop then, not ExecStopPost), and the allocation is checked mounted or not.
+#
+# What "no discard" is worth depends on the kernel. From 5.19 on a discard limit of 0 is what the
+# block layer asks, and a trim is refused (the integration test trims and compares). Before that
+# (Ubuntu 22.04's 5.15, 20.04's 5.4) it asks a queue flag that nothing here can clear, so the
+# setting reads back 0 and a trim still punches the image's free space out: on the first such
+# server a fully allocated 40 GB image was at 3 GB, the space in use, half an hour later
+# (2026-12-29). Nothing run from here trims; whatever trims every mounted filesystem does (a
+# hypervisor's guest agent on the provider's schedule, an `fstrim -a` by hand; Ubuntu's weekly
+# fstrim.timer trims what /etc/fstab lists, which this mount is not in). So the allocation is a
+# reserve that is made at every start and can be given back in between, and the doctor's
+# sandbox.disk judges what matters then: whether the filesystem beside the image has room for
+# what is missing (code-review-check.js).
 disk_unit() {
     cat <<EOF
 [Unit]
@@ -479,11 +490,18 @@ create_disk() {
     as_root rm -f "$IMAGE.partial"
     # Allocated, not sparse: writes to it can never run the root filesystem out of space. mkfs
     # would discard it again, which on a file punches holes: -E nodiscard (measured, A8).
+    # And mkfs writes the inode tables and the journal itself (lazy_itable_init=0,
+    # lazy_journal_init=0). Left lazy, ext4 zeroes them from a kernel thread after the first
+    # mount, by asking the device to write zeroes, which a loop device on a kernel before 5.19
+    # turns into holes in its file whatever the unit below sets: the first server of that kind
+    # (Ubuntu 22.04, kernel 5.15) ended its install with 39,685 MiB of 40,960 allocated, short by
+    # its inode tables (40 GiB / 8192 bytes an inode x 256 bytes = 1,280 MiB), and the doctor
+    # warned about the install's own result (2026-12-29).
     if ! as_root fallocate -l "${DISK_GB}G" "$IMAGE.partial"; then
         as_root rm -f "$IMAGE.partial"
         echo -e "${RED}Could not allocate $DISK_GB GB at $IMAGE (fallocate).${NC}" >&2; return 1
     fi
-    if ! as_root mkfs.ext4 -F -q -m 0 -i 8192 -E nodiscard -L vcr-docker "$IMAGE.partial"; then
+    if ! as_root mkfs.ext4 -F -q -m 0 -i 8192 -E nodiscard,lazy_itable_init=0,lazy_journal_init=0 -L vcr-docker "$IMAGE.partial"; then
         as_root rm -f "$IMAGE.partial"
         echo -e "${RED}Could not format the disk image.${NC}" >&2; return 1
     fi
