@@ -19,6 +19,8 @@ const { startLocalIpfs } = require('../l2/claim/local-ipfs');
 const F = require('../l2/claim/fixtures');
 const repo = require('../../../code-runner/test/docker/forgeFixture');
 const { startStubChain } = require('../../test/helpers/stub-chain');
+const { startStubChainV2 } = require('../../test/helpers/stub-chain-v2');
+const { V2_ABI } = require('../l4/aggregator');
 
 jest.setTimeout(120000);
 
@@ -166,7 +168,22 @@ async function startChain({ chainId, revertOnEstimate, estimatesBeforeRevert, re
   return chain;
 }
 
-/** node src/index.js l4 …, with the environment the workflow's step gives it and nothing inherited. */
+/** The same answers on a v2 aggregator (test/helpers/stub-chain-v2.js): L4 has to draw and promote to get them. */
+async function startChainV2({ credit, revertOnEstimate, requests = [], reporting, aiNode, change } = {}) {
+  chain = await startStubChainV2({
+    abi: V2_ABI,
+    credit,
+    revertOnEstimate,
+    answer: await prepareAnswers([...everyRequest(), ...NIGHTLY.cids, [INCOMPLETE_JURY_CID], ...requests], { reporting, aiNode, change })
+  });
+  return chain;
+}
+
+/**
+ * node src/index.js l4 …, with the environment the workflow's step gives it and nothing inherited.
+ * The stub chain is a v1 aggregator, so these runs name v1 (config.l4.protocol is v2 on beacon);
+ * v2's round is tested against a fork of the real contracts (l4-v2-fork.test.js).
+ */
 function l4(args, env = {}, { cwd = dir } = {}) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [INDEX, 'l4', ...args], {
@@ -175,6 +192,7 @@ function l4(args, env = {}, { cwd = dir } = {}) {
         PATH: process.env.PATH,
         RPC_URL: chain ? chain.url : 'http://127.0.0.1:9',
         AGGREGATOR_ADDRESS: chain ? chain.aggregator : undefined,
+        L4_PROTOCOL: 'v1',
         E2E_WALLET_PRIVATE_KEY: ethers.Wallet.createRandom().privateKey,
         IPFS_GATEWAY: ipfs.url,
         ...env
@@ -461,11 +479,17 @@ describe('the nightly: the project\'s own archive, on class 128, with the callda
     expect(yml).not.toContain('incomplete-jury');
     const config = JSON.parse(fs.readFileSync(path.join(E2E, 'config', 'e2e-config.json'), 'utf8'));
     expect(config.l4).toEqual({
+      protocol: 'v2',
       network: 'base_sepolia',
       rpcUrl: 'https://sepolia.base.org',
-      aggregatorAddress: '0xe8a385E473EA710c5a88Cc72681a16a26fe380e4',
+      aggregatorAddresses: {
+        v1: '0xe8a385E473EA710c5a88Cc72681a16a26fe380e4',
+        v2: '0x6EC2C84b0625Ca4CA67516A323F6e23f3a8C2033'
+      },
       classId: 128,
-      fees: { alpha: 500, maxOracleFee: '150000000000000', estimatedBaseCost: '8000000000', maxFeeScaling: 5 },
+      fees: { alpha: 500, maxOracleFee: '150000000000000', minFee: '0', estimatedBaseCost: '8000000000', maxFeeScaling: 5 },
+      jury: { K: 6, M: 5, N: 4, P: 3, timeout: 900 },
+      withBeacons: false,
       pollIntervalMs: 20000,
       timeoutMs: 900000,
       gasLimit: 4000000
@@ -882,7 +906,7 @@ describe('node A6c: the canary scenarios, through the CLI', () => {
       const wallet = new ethers.Wallet(ethers.Wallet.createRandom().privateKey, provider);
       const aggregator = new ethers.Contract(chain.aggregator, AGGREGATOR_ABI, wallet);
       const config = JSON.parse(fs.readFileSync(path.join(E2E, 'config', 'e2e-config.json'), 'utf8'));
-      const l4Config = { ...config.l4, classId: 5555, pollIntervalMs: 1 };
+      const l4Config = { ...config.l4, protocol: 'v1', classId: 5555, pollIntervalMs: 1 };
       const ctx = { cfg: {}, provider, aggregator, l4: l4Config, expect: {}, opts: {}, faultSwitch: { ea: 'off', aiNode: 'off' } };
       const request = { cids: [set.listingCid, set.claims.valid.cid], addendum: set.claims.valid.addendum };
       const { round, vector, checks } = await verdictRound(ctx, { id: 'x', minOutcomes: 6 }, request, { kind: 'valid', timeoutMs: 1 });
@@ -900,7 +924,7 @@ describe('node A6c: the canary scenarios, through the CLI', () => {
       const wallet = new ethers.Wallet(ethers.Wallet.createRandom().privateKey, provider);
       const aggregator = new ethers.Contract(chain.aggregator, AGGREGATOR_ABI, wallet);
       const config = JSON.parse(fs.readFileSync(path.join(E2E, 'config', 'e2e-config.json'), 'utf8'));
-      const ctx = { cfg: {}, provider, aggregator, l4: { ...config.l4, classId: 5555, pollIntervalMs: 1 }, expect: {}, opts: {}, faultSwitch: { ea: 'off', aiNode: 'off' } };
+      const ctx = { cfg: {}, provider, aggregator, l4: { ...config.l4, protocol: 'v1', classId: 5555, pollIntervalMs: 1 }, expect: {}, opts: {}, faultSwitch: { ea: 'off', aiNode: 'off' } };
       const request = { cids: [set.listingCid, set.claims.valid.cid], addendum: set.claims.valid.addendum };
       const { round, checks } = await verdictRound(ctx, { id: 'x', minOutcomes: 6 }, request, { kind: 'valid', timeoutMs: 200 });
       provider.destroy();
@@ -1051,12 +1075,196 @@ describe('node A16: each jury round records what getEvaluation\'s vector settles
   });
 });
 
+describe('the protocol and the aggregator a run names', () => {
+  const nightly = { L4_CLASS_ID: '', L4_EXPECT_COMMON: '', L4_EXPECT_RELEASE: '', L4_SCENARIO: '' };
+  const V2_ADDRESS = '0x6EC2C84b0625Ca4CA67516A323F6e23f3a8C2033';
+
+  it('an unknown protocol stops before any RPC call', async () => {
+    await startChain();
+    const r = await l4([], { ...nightly, L4_PROTOCOL: 'v3' });
+    expect(r.code).toBe(1);
+    expect(r.out).toMatch(/Unknown aggregator protocol 'v3'/);
+    expect(chain.calls).toEqual([]);
+  });
+
+  it('the workflow\'s blank protocol input is the config\'s: v2, at the config\'s v2 aggregator, not the v1 secret', async () => {
+    await startChain();
+    // AGGREGATOR_ADDRESS is the stub, as the repository secret is v1's. The stub is a v1 aggregator
+    // at any address, so the v2 run is refused, and nothing is sent.
+    const r = await l4([], { ...nightly, L4_PROTOCOL: '', L4_AGGREGATOR_ADDRESS: '' });
+    expect(r.code).toBe(1);
+    expect(r.out).toContain(`Refused: the aggregator at ${V2_ADDRESS} does not answer the v2 maxTotalFee`);
+    expect(r.out).not.toContain(chain.aggregator);
+    expect(chain.sent).toEqual([]);
+    expect(chain.calls).not.toContain('eth_sendRawTransaction');
+    expect(chain.calls).not.toContain('eth_getBalance');
+  });
+
+  it('--protocol v2 at a v1 aggregator is refused before anything is sent, and says how to name the right one', async () => {
+    await startChain();
+    const r = await l4(['--protocol', 'v2', '--aggregator', chain.aggregator], nightly);
+    expect(r.code).toBe(1);
+    expect(r.out).toMatch(/does not answer the v2 maxTotalFee.*Is it a v1 aggregator\?.*--aggregator.*Nothing was sent/s);
+    expect(chain.sent).toEqual([]);
+  });
+
+  it('the dispatch\'s aggregator input wins over the secret on a v1 run', async () => {
+    await startChain();
+    const r = await l4([], { ...nightly, AGGREGATOR_ADDRESS: '0x00000000000000000000000000000000000000aa', L4_AGGREGATOR_ADDRESS: chain.aggregator });
+    expect(r.code).toBe(0);
+    expect(r.out).toContain(`protocol=v1 aggregator=${chain.aggregator}`);
+    expect(chain.sent.map((tx) => tx.to.toLowerCase())).toEqual([chain.aggregator.toLowerCase()]);
+  });
+
+  it('an armed fault run on v2 is refused with no RPC call: the adapter\'s switch measures a v1 request', async () => {
+    await startChain();
+    const r = await l4(['--scenario', 'claim-l4-near-limit-juror', '--class-id', '5555', ...versions, '--scenarios', scenariosFile, '--expect-fault-switch', 'armed', '--protocol', 'v2']);
+    expect(r.code).toBe(1);
+    expect(r.out).toMatch(/Refused: the canary fault switch measures a v1 request/);
+    expect(chain.calls).toEqual([]);
+  });
+
+  it('the workflow passes both inputs to the run', () => {
+    const yml = fs.readFileSync(path.join(E2E, '..', '.github', 'workflows', 'e2e.yml'), 'utf8');
+    expect(yml).toContain('L4_PROTOCOL: ${{ inputs.protocol }}');
+    expect(yml).toContain('L4_AGGREGATOR_ADDRESS: ${{ inputs.aggregator }}');
+    expect(yml).toMatch(/\n {6}protocol:\n {8}description: [^\n]*\n {8}type: string\n {8}default: ''\n/);
+    expect(yml).toMatch(/\n {6}aggregator:\n {8}description: [^\n]*\n {8}type: string\n {8}default: ''\n/);
+  });
+});
+
+describe('v2 through the CLI: L4 moves its own rounds (a v2 stub; the real contracts are l4-v2-fork.test.js)', () => {
+  const nightly = { L4_CLASS_ID: '', L4_EXPECT_COMMON: '', L4_EXPECT_RELEASE: '', L4_SCENARIO: '' };
+  const v2 = () => ({ L4_PROTOCOL: 'v2', L4_AGGREGATOR_ADDRESS: chain.aggregator });
+  const report = () => path.join(dir, 'report.json');
+  const run = async (args, env = {}) => {
+    const r = await l4([...args, '--report', report()], { ...v2(), ...env });
+    const json = fs.existsSync(report()) ? JSON.parse(fs.readFileSync(report(), 'utf8')) : null;
+    return { ...r, json, checks: json ? json.cases.flatMap((c) => c.checks) : [] };
+  };
+  const named = (checks, name) => checks.filter((c) => c.name === name);
+  const claimRun = (ids, extra = []) => run(['--scenario', ids, '--class-id', '5555', ...versions, '--scenarios', scenariosFile, ...extra]);
+
+  it('the nightly\'s request on v2: ten arguments with the config\'s jury, then one draw and one promotion', async () => {
+    await startChainV2();
+    const r = await run([], nightly);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain(`protocol=v2 aggregator=${chain.aggregator}`);
+    expect(chain.sent).toHaveLength(1);
+    expect(chain.sent[0]).toMatchObject({
+      cids: NIGHTLY.cids[0], addendum: '', alpha: 500n, maxFee: 150000000000000n, minFee: 0n, estimatedBaseCost: 8000000000n,
+      maxFeeScaling: 5n, requestedClass: 128, withBeacons: false, jury: { K: 6, M: 5, N: 4, P: 3, timeout: 900 },
+      value: 2700000000000000n
+    });
+    expect(chain.sent[0].to.toLowerCase()).toBe(chain.aggregator.toLowerCase());
+    expect(chain.steps.map((s) => [s.name, s.aggId, s.ok, s.value])).toEqual([
+      ['drawJury', chain.sent[0].aggId, true, 0n], ['promote', chain.sent[0].aggId, true, 0n]
+    ]);
+    expect(chain.steps.every((s) => s.to.toLowerCase() === chain.aggregator.toLowerCase())).toBe(true);
+    expect(named(r.checks, 'round.drawJury')).toMatchObject([{ ok: true }]);
+    expect(named(r.checks, 'round.promote')).toMatchObject([{ ok: true }]);
+    expect(named(r.checks, 'evaluation.fulfilled')).toMatchObject([{ ok: true }]);
+    // the round is final and not settled: named with the command, and nothing is sent for it
+    expect(r.out).toMatch(/is final, to settle after .*cast send 0x00000000000000000000000000000000000a6b02 'settle\(bytes32\)'/);
+  });
+
+  it('the wallet\'s credit in the aggregator pays first: the value is what is left', async () => {
+    await startChainV2({ credit: 1000000000000000n });
+    const r = await run([], nightly);
+    expect(r.code).toBe(0);
+    expect(chain.sent[0].value).toBe(1700000000000000n);
+    expect(r.out).toContain('value=0.0017 ETH; required=0.0027 ETH, credit=0.001 ETH');
+  });
+
+  it('a refused read does not end a text round on v2: the round is still drawn and promoted', async () => {
+    await startChainV2();
+    chain.failReads.set('getRoundInfo', 2);
+    const r = await run([], nightly);
+    expect(r.code).toBe(0);
+    expect(r.out).toMatch(/a read failed/);
+    expect(chain.steps.map((s) => s.name)).toEqual(['drawJury', 'promote']);
+  });
+
+  it('a request the aggregator would refuse is not sent on a guess, also for a text round', async () => {
+    await startChainV2({ revertOnEstimate: true });
+    const r = await run([], nightly);
+    expect(r.code).toBe(1);
+    expect(r.out).toMatch(/gas estimation failed \([^)]+\): the request was not sent/);
+    expect(chain.sent).toEqual([]);
+    expect(chain.steps).toEqual([]);
+    expect(chain.calls).not.toContain('eth_sendRawTransaction');
+  });
+
+  it('claims: every counted reveal is read from RevealReceived and held to its upload', async () => {
+    await startChainV2();
+    const r = await claimRun(ALL_CLAIMS);
+    expect(r.code).toBe(0);
+    expect(chain.sent.map((tx) => tx.requestedClass)).toEqual([5555, 5555, 5555]);
+    expect(chain.steps.map((s) => s.name)).toEqual(['drawJury', 'promote', 'drawJury', 'promote', 'drawJury', 'promote']);
+    for (const name of ['claim.revealsRead', 'claim.revealsComplete', 'claim.clusterInReveals', 'claim.revealMatchesUpload']) {
+      expect(named(r.checks, name).map((c) => c.ok)).toEqual([true, true, true]);
+    }
+    expect(chain.reads).toEqual(expect.arrayContaining(['getJury', 'getSlot']));
+    expect(r.out).toMatch(/jury K=6 M=5 N=4 P=3, timeout 900 s from the draw/);
+  });
+
+  it('a round nobody may commit to: the jury is drawn first, and the control gets a whole round', async () => {
+    await startChainV2();
+    const r = await claimRun('incomplete-jury');
+    expect(r.code).toBe(0);
+    expect(named(r.checks, 'round.juryDrawn')).toMatchObject([{ ok: true }]);
+    expect(named(r.checks, 'round.noCommit')).toMatchObject([{ ok: true }]);
+    expect(named(r.checks, 'control.canonical-vuln.evaluation.fulfilled')).toMatchObject([{ ok: true }]);
+    // the watched round was drawn and never promoted; the control was drawn and promoted
+    expect(chain.steps.map((s) => [s.name, s.aggId])).toEqual([
+      ['drawJury', chain.sent[0].aggId], ['drawJury', chain.sent[1].aggId], ['promote', chain.sent[1].aggId]
+    ]);
+    expect(r.out).toMatch(/left unsettled\. After the round's deadline anyone may settle it/);
+  });
+
+  it('no commit from a jury nobody could draw proves nothing: the case fails', async () => {
+    await startChainV2({ change: { incompleteJury: () => ({ abstain: { abstain: true, noJury: true } }) } });
+    const r = await claimRun('incomplete-jury');
+    expect(r.code).toBe(1);
+    expect(named(r.checks, 'round.juryDrawn')).toMatchObject([{ ok: false, detail: expect.stringMatching(/no jury was drawn/) }]);
+    expect(named(r.checks, 'round.noCommit')).toMatchObject([{ ok: true }]);
+  });
+
+  it('a claim abstention with its controls, and a commit that must not come', async () => {
+    await startChainV2();
+    const quiet = await claimRun('claim-l4-registry-failure');
+    expect(quiet.code).toBe(0);
+    expect(named(quiet.checks, 'claim.juryDrawn')).toMatchObject([{ ok: true }]);
+    expect(quiet.checks.filter((c) => /^control\..*\.evaluation\.fulfilled$/.test(c.name)).map((c) => c.ok)).toEqual([true, true]);
+    await chain.close();
+
+    await startChainV2({ change: { registryFailure: () => ({ abstain: { abstain: true, commitReceived: 2 } }) } });
+    const committed = await claimRun('claim-l4-registry-failure');
+    expect(committed.code).toBe(1);
+    expect(named(committed.checks, 'claim.noCommit')).toMatchObject([{ ok: false, detail: '2 commit(s)' }]);
+  });
+
+  it('a dispute is two rounds of one run, each drawn and promoted', async () => {
+    await startChainV2();
+    const r = await claimRun('claim-l4-dispute');
+    expect(r.code).toBe(0);
+    expect(chain.sent).toHaveLength(2);
+    expect(chain.steps.map((s) => [s.name, s.aggId])).toEqual([
+      ['drawJury', chain.sent[0].aggId], ['promote', chain.sent[0].aggId], ['drawJury', chain.sent[1].aggId], ['promote', chain.sent[1].aggId]
+    ]);
+    expect(r.json.cases[0].metrics.rounds).toHaveLength(2);
+    expect(named(r.checks, 'dispute.round.drawJury')).toMatchObject([{ ok: true }]);
+  });
+});
+
 describe('the switch\'s constants agree across the repository', () => {
-  it('the aggregator the EA measures against is the one L4 sends to on Base Sepolia', () => {
+  // The switch measures a v1 request's calldata (external-adapter/src/canaryFault/measure.js): on v2 it
+  // refuses, and an armed fault scenario is judged normally, until the adapter measures a v2 draw.
+  it('the aggregator the EA measures against is the one L4 sends to on Base Sepolia (v1)', () => {
     const { CANARY_AGGREGATOR, CANARY_CLASS_ID, CANARY_CHAIN_ID } = require('../../../external-adapter/src/canaryFault/constants');
     const config = JSON.parse(fs.readFileSync(path.join(E2E, 'config', 'e2e-config.json'), 'utf8'));
     const helpers = require('../l4/helpers');
-    expect(CANARY_AGGREGATOR).toBe(config.l4.aggregatorAddress);
+    expect(CANARY_AGGREGATOR).toBe(config.l4.aggregatorAddresses.v1);
     expect(CANARY_CLASS_ID).toBe(helpers.CANARY_CLASS_ID);
     expect(CANARY_CHAIN_ID).toBe(helpers.CANARY_CHAIN_ID);
   });

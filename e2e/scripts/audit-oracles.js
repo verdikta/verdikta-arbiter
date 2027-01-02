@@ -53,7 +53,8 @@ function parseArgs(argv) {
     throw new Error('Usage: node scripts/audit-oracles.js <aggId> [<aggId>…] [--rpc url] [--aggregator addr] [--lookback blocks]');
   }
   opts.rpc = opts.rpc || process.env.RPC_URL || CONFIG.l4.rpcUrl;
-  opts.aggregator = opts.aggregator || process.env.AGGREGATOR_ADDRESS || CONFIG.l4.aggregatorAddress;
+  // a v1 tool (its events are v1's): the config's v1 aggregator
+  opts.aggregator = opts.aggregator || process.env.AGGREGATOR_ADDRESS || CONFIG.l4.aggregatorAddresses.v1;
   return opts;
 }
 
